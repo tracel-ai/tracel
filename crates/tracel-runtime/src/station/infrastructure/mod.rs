@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use reqwest::Url;
 use reqwest::blocking::{Client, Response};
+use tracel_artifact::HttpTls;
 use uuid::Uuid;
 
 use protocol::{FinishJob, RegisterRunner, RunnerEvent};
@@ -55,12 +56,19 @@ pub struct StationRunnerClient {
 
 impl StationRunnerClient {
     pub fn new(base_url: Url) -> Self {
+        let tls = || {
+            HttpTls::new()
+                .expect("failed to build the TLS config of the HTTP client")
+                .into_rustls_config()
+        };
         let events_stream_client = Client::builder()
+            .tls_backend_preconfigured(tls())
             .timeout(None)
             .tcp_keepalive(Duration::from_secs(60))
             .build()
             .expect("failed to build HTTP client");
         let short_call_client = Client::builder()
+            .tls_backend_preconfigured(tls())
             .timeout(Duration::from_secs(60))
             .build()
             .expect("failed to build HTTP client");

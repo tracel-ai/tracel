@@ -52,7 +52,22 @@ crossbeam = { version = "0.8.4", default-features = false, features = [
 json-patch = { version = "4.1.0", default-features = false }
 schemars = "1.2.2"
 referencing = "0.58.6"
-reqwest = { version = "0.13.4", features = ["blocking", "json"] }
+# Without default features, reqwest's rustls carries no crypto provider of its
+# own (the default one is aws-lc-rs, a C build); each client is given a rustls
+# config on `ring` (tracel-artifact's `HttpTls`).
+reqwest = { version = "0.13.4", default-features = false, features = [
+    "blocking",
+    "charset",
+    "http2",
+    "json",
+    "rustls-no-provider",
+    "system-proxy",
+] }
+rustls = { version = "0.23.46", default-features = false, features = [
+    "ring",
+    "std",
+] }
+rustls-platform-verifier = "0.7"
 uuid = { version = "1.23.4", features = ["serde"] }
 variadics_please = "1.1.0"
 tynm = { version = "0.2.0", features = ["info"] }
@@ -69,7 +84,7 @@ tracing-subscriber = "0.3.23"
 opentelemetry = { version = "0.31.0", features = ["metrics"] }
 serde_with = { version = "3.20.0", features = ["base64", "macros"] }
 
-tracel-client = { version = "0.26.0", git = "https://github.com/tracel-ai/tracel-client", rev = "2ee7ff4608ea7a4eb820499e7d3a96cc542e7164", default-features = false, features = [
+tracel-client = { version = "0.26.0", git = "https://github.com/tracel-ai/tracel-client", rev = "ff87579d3ef92b7c25797801b8440130b5314f8c", default-features = false, features = [
     "console",
     "station",
 ] }
