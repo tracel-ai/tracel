@@ -53,8 +53,8 @@ json-patch = { version = "4.1.0", default-features = false }
 schemars = "1.2.2"
 referencing = "0.58.6"
 # Without default features, reqwest's rustls carries no crypto provider of its
-# own (the default one is aws-lc-rs, a C build); each crate that builds a client
-# installs `ring`.
+# own (the default one is aws-lc-rs, a C build); each client is given a rustls
+# config on `ring` (tracel-artifact's `HttpTls`).
 reqwest = { version = "0.13.4", default-features = false, features = [
     "blocking",
     "charset",
@@ -67,6 +67,7 @@ rustls = { version = "0.23.46", default-features = false, features = [
     "ring",
     "std",
 ] }
+rustls-platform-verifier = "0.7"
 uuid = { version = "1.23.4", features = ["serde"] }
 variadics_please = "1.1.0"
 tynm = { version = "0.2.0", features = ["info"] }

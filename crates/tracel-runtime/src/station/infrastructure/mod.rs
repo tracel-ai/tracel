@@ -3,7 +3,6 @@
 //! Self-contained on purpose: the runner protocol (a POST whose response is an SSE stream) does
 //! not fit the request/response transport of the general station client.
 
-mod crypto;
 pub mod protocol;
 mod sse;
 
@@ -13,9 +12,9 @@ use std::time::Duration;
 
 use reqwest::Url;
 use reqwest::blocking::{Client, Response};
+use tracel_artifact::HttpTls;
 use uuid::Uuid;
 
-use crypto::ensure_crypto_provider;
 use protocol::{FinishJob, RegisterRunner, RunnerEvent};
 use sse::SseParser;
 
@@ -57,13 +56,19 @@ pub struct StationRunnerClient {
 
 impl StationRunnerClient {
     pub fn new(base_url: Url) -> Self {
-        ensure_crypto_provider();
+        let tls = || {
+            HttpTls::new()
+                .expect("failed to build the TLS config of the HTTP client")
+                .into_rustls_config()
+        };
         let events_stream_client = Client::builder()
+            .tls_backend_preconfigured(tls())
             .timeout(None)
             .tcp_keepalive(Duration::from_secs(60))
             .build()
             .expect("failed to build HTTP client");
         let short_call_client = Client::builder()
+            .tls_backend_preconfigured(tls())
             .timeout(Duration::from_secs(60))
             .build()
             .expect("failed to build HTTP client");
@@ -148,23 +153,5 @@ impl Iterator for RunnerEventStream {
                 Err(e) => return Some(Err(e.into())),
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn new_builds_tls_clients_on_the_ring_provider() {
-        StationRunnerClient::new(Url::parse("https://example.com").unwrap());
-
-        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
-        assert!(
-            provider
-                .cipher_suites
-                .iter()
-                .all(|suite| rustls::crypto::ring::DEFAULT_CIPHER_SUITES.contains(suite))
-        );
     }
 }
