@@ -45,6 +45,10 @@ pub enum ConsoleError {
     /// The credential cannot be used for this request: an API key reaches project data only.
     #[error("this credential cannot be used for this request; API keys reach project data only")]
     CredentialNotAllowed,
+    /// The API key was created in another namespace than the requested project's. The
+    /// console's message names both namespaces.
+    #[error("{0}")]
+    ApiKeyOutsideItsNamespace(String),
     /// No such resource. The console answers the same way for resources that exist but are
     /// private, so the two cannot be told apart.
     #[error("the console has no such resource")]
@@ -84,6 +88,9 @@ impl From<ClientError> for ConsoleError {
             ClientError::Unauthenticated | ClientError::AppSessionEnded => Self::SessionExpired,
             ClientError::SessionStore(reason) => Self::SessionStore(reason),
             ClientError::CredentialNotAllowed => Self::CredentialNotAllowed,
+            ClientError::ApiKeyOutsideItsNamespace(message) => {
+                Self::ApiKeyOutsideItsNamespace(message)
+            }
             ClientError::NotFound | ClientError::NotFoundWithCode(_) => Self::NotFound,
             ClientError::ApiError { status, .. } if status == reqwest::StatusCode::UNAUTHORIZED => {
                 Self::SessionExpired
@@ -114,4 +121,20 @@ pub fn client_error_is_not_found(error: &ClientError) -> bool {
 
 fn status_is_not_found(status: reqwest::StatusCode) -> bool {
     status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::NOT_FOUND
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_used_outside_its_namespace_reads_as_the_console_message() {
+        let message = "This API key belongs to the `test` namespace and cannot reach `tracel-ai`: \
+                       use a key created in `tracel-ai`";
+
+        let error = ConsoleError::from(ClientError::ApiKeyOutsideItsNamespace(message.to_string()));
+
+        assert!(matches!(&error, ConsoleError::ApiKeyOutsideItsNamespace(_)));
+        assert_eq!(error.to_string(), message);
+    }
 }
