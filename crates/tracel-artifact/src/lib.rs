@@ -1,5 +1,6 @@
 //! This crate centralizes traits, structures and utilities for handling artifacts.
 
+mod crypto;
 mod tools;
 mod transfer;
 

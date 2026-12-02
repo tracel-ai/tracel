@@ -1,6 +1,8 @@
 use std::io::Read;
 use std::time::Duration;
 
+use crate::crypto::ensure_crypto_provider;
+
 const TRANSFER_SECONDS_ALLOWED_PER_MEGABYTE: u64 = 10;
 
 const MINIMUM_TRANSFER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -133,6 +135,7 @@ impl ReqwestTransferClient {
     /// rather than once here. Reqwest's own default is 30 seconds, which no
     /// model larger than a few megabytes survives.
     pub fn new() -> Self {
+        ensure_crypto_provider();
         let http = reqwest::blocking::Client::builder()
             .timeout(None)
             .connect_timeout(CONNECT_TIMEOUT)
@@ -214,5 +217,23 @@ impl FileTransferClient for ReqwestTransferClient {
         expected_size_bytes: Option<u64>,
     ) -> Result<Box<dyn Read + Send>, TransferError> {
         ranged::open(self, url, expected_size_bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_builds_a_tls_client_on_the_ring_provider() {
+        ReqwestTransferClient::new();
+
+        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+        assert!(
+            provider
+                .cipher_suites
+                .iter()
+                .all(|suite| rustls::crypto::ring::DEFAULT_CIPHER_SUITES.contains(suite))
+        );
     }
 }

@@ -3,6 +3,7 @@
 //! Self-contained on purpose: the runner protocol (a POST whose response is an SSE stream) does
 //! not fit the request/response transport of the general station client.
 
+mod crypto;
 pub mod protocol;
 mod sse;
 
@@ -14,6 +15,7 @@ use reqwest::Url;
 use reqwest::blocking::{Client, Response};
 use uuid::Uuid;
 
+use crypto::ensure_crypto_provider;
 use protocol::{FinishJob, RegisterRunner, RunnerEvent};
 use sse::SseParser;
 
@@ -55,6 +57,7 @@ pub struct StationRunnerClient {
 
 impl StationRunnerClient {
     pub fn new(base_url: Url) -> Self {
+        ensure_crypto_provider();
         let events_stream_client = Client::builder()
             .timeout(None)
             .tcp_keepalive(Duration::from_secs(60))
@@ -145,5 +148,23 @@ impl Iterator for RunnerEventStream {
                 Err(e) => return Some(Err(e.into())),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_builds_tls_clients_on_the_ring_provider() {
+        StationRunnerClient::new(Url::parse("https://example.com").unwrap());
+
+        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+        assert!(
+            provider
+                .cipher_suites
+                .iter()
+                .all(|suite| rustls::crypto::ring::DEFAULT_CIPHER_SUITES.contains(suite))
+        );
     }
 }

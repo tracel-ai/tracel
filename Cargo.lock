@@ -7288,6 +7288,7 @@ version = "0.12.2"
 dependencies = [
  "crossbeam",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -7452,6 +7453,7 @@ dependencies = [
  "clap_complete",
  "json-patch",
  "reqwest",
+ "rustls",
  "schemars 1.2.2",
  "serde",
  "serde_json",
