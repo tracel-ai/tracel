@@ -39,7 +39,7 @@ serde = { version = "1.0.228", default-features = false, features = [
     "derive",
     "alloc",
 ] } # alloc is for no_std, derive is needed
-serde_json = "1.0.150"
+serde_json = "1.0.157"
 syn-serde = { version = "0.3.2", features = ["json"] }
 sha2 = "0.10.9"
 strum = { version = "0.27.2", features = ["derive"] }
