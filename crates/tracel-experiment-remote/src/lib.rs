@@ -4,6 +4,7 @@
 //! every backend that speaks the Tracel remote experiment protocol.
 
 mod message;
+mod queue;
 mod session;
 mod socket;
 

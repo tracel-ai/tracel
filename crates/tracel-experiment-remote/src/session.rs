@@ -1,23 +1,16 @@
 use std::sync::Mutex;
+use std::time::Duration;
 
+use chrono::Utc;
+use tracel_artifact::bundle::FsBundle;
+use tracel_client::WebSocketClient;
 use tracel_experiment::error::{ExperimentError, ExperimentErrorKind};
 use tracel_experiment::session::{BundleFn, Event, ExperimentCompletion, ExperimentSession};
 use tracel_experiment::{ArtifactKind, ExperimentRunControl};
 
-use chrono::Utc;
-use crossbeam::channel::Sender;
-use tracel_artifact::bundle::FsBundle;
-use tracel_client::WebSocketClient;
-use tracel_client::websocket::ExperimentMessage;
-
-use super::message::{completion_message, event_message};
-use super::socket::ExperimentSocket;
-use super::socket::{SocketCommand, ThreadError};
-
-struct ActiveSession {
-    sender: Sender<SocketCommand>,
-    socket: ExperimentSocket,
-}
+use crate::message::{completion_message, event_message};
+use crate::queue::MessageQueue;
+use crate::socket::{ExperimentSocket, Retry};
 
 /// An artifact that could not be handed to the backend.
 #[derive(Debug, thiserror::Error)]
@@ -45,78 +38,65 @@ pub trait ArtifactUploader {
 pub type BoxedArtifactUploader = Box<dyn ArtifactUploader + Send + Sync>;
 
 /// An [`ExperimentSession`] that speaks the Tracel remote experiment protocol over a websocket.
+///
+/// A server that cannot be reached neither ends the session nor fails the run: what the run records
+/// waits, up to a limit, and is sent once the server is back. A run that ends meanwhile waits a
+/// minute more for it, then finishes, and logs that its end was not recorded.
 pub struct RemoteExperimentSession {
     artifact_uploader: BoxedArtifactUploader,
-    active: Mutex<Option<ActiveSession>>,
+    socket: Mutex<Option<ExperimentSocket>>,
 }
 
 impl RemoteExperimentSession {
     /// Opens a session over `websocket`, handing artifacts to `artifact_uploader`.
     pub fn new(
-        artifact_uploader: Box<dyn ArtifactUploader + Send + Sync>,
+        artifact_uploader: BoxedArtifactUploader,
         websocket: WebSocketClient,
         control: ExperimentRunControl,
     ) -> Self {
-        let (sender, receiver) = crossbeam::channel::unbounded();
-        let socket = ExperimentSocket::new(websocket, receiver, control);
-
+        let socket = ExperimentSocket::new(websocket, control, Retry::default());
         Self {
             artifact_uploader,
-            active: Mutex::new(Some(ActiveSession { sender, socket })),
+            socket: Mutex::new(Some(socket)),
         }
     }
 
-    fn send(&self, message: ExperimentMessage) -> Result<(), ExperimentError> {
-        let guard = self.active.lock().unwrap();
-        let active = guard.as_ref().ok_or_else(|| {
-            ExperimentError::new(
-                ExperimentErrorKind::AlreadyFinished,
-                "Experiment run has already finished",
-            )
-        })?;
-
-        active
-            .sender
-            .send(SocketCommand::Message(message))
-            .map_err(|_| {
-                ExperimentError::new(
-                    ExperimentErrorKind::Internal,
-                    "Failed to send message to experiment session",
-                )
-            })
+    /// The queue of the run, to use without the lock: what it logs can be recorded by this very
+    /// session.
+    fn queue(&self) -> Result<MessageQueue, ExperimentError> {
+        self.socket
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|socket| socket.queue().clone())
+            .ok_or_else(already_finished)
     }
 }
 
 /// Only a dead connection waits this out; the writes themselves are synchronous.
-const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl ExperimentSession for RemoteExperimentSession {
     fn record_event(&self, event: Event) -> Result<(), ExperimentError> {
-        self.send(event_message(event, Utc::now()))
+        let message = event_message(event, Utc::now());
+        self.queue()?.push(message).map_err(|error| {
+            ExperimentError::with_source(
+                ExperimentErrorKind::Internal,
+                "Failed to send message to experiment session",
+                error,
+            )
+        })
     }
 
     fn flush(&self) -> Result<(), ExperimentError> {
-        let (ack, acked) = crossbeam::channel::bounded(1);
-        {
-            let guard = self.active.lock().unwrap();
-            let Some(active) = guard.as_ref() else {
-                // A finished session already drained on the way out.
-                return Ok(());
-            };
-            active.sender.send(SocketCommand::Flush(ack)).map_err(|_| {
-                ExperimentError::new(
-                    ExperimentErrorKind::Internal,
-                    "The experiment socket is no longer accepting events",
-                )
-            })?;
-        }
-
-        acked.recv_timeout(FLUSH_TIMEOUT).map_err(|_| {
-            ExperimentError::new(
+        // A finished session already drained on the way out.
+        match self.queue() {
+            Ok(queue) if !queue.flush(FLUSH_TIMEOUT) => Err(ExperimentError::new(
                 ExperimentErrorKind::Internal,
                 "The experiment socket did not confirm delivery in time",
-            )
-        })
+            )),
+            _ => Ok(()),
+        }
     }
 
     fn save_artifact(
@@ -147,37 +127,22 @@ impl ExperimentSession for RemoteExperimentSession {
     }
 
     fn finish(&self, completion: ExperimentCompletion) -> Result<(), ExperimentError> {
-        let active = self.active.lock().unwrap().take().ok_or_else(|| {
-            ExperimentError::new(
-                ExperimentErrorKind::AlreadyFinished,
-                "Experiment run has already finished",
-            )
-        })?;
-
-        let send_result = active
-            .sender
-            .send(SocketCommand::Message(completion_message(completion)));
-        drop(active.sender);
-
-        let join_result = active.socket.join();
-
-        if send_result.is_err() {
-            return Err(ExperimentError::new(
-                ExperimentErrorKind::Internal,
-                "Failed to send experiment completion to remote session",
-            ));
-        }
-
-        match join_result {
-            Ok(_thread) => Ok(()),
-            Err(ThreadError::WebSocket(err)) => {
-                tracing::warn!("WebSocket failure during experiment finish: {err}");
-                Ok(())
-            }
-            Err(ThreadError::Panic) => Err(ExperimentError::new(
-                ExperimentErrorKind::Internal,
-                "Experiment background thread panicked",
-            )),
-        }
+        let socket = self.socket.lock().unwrap().take();
+        socket
+            .ok_or_else(already_finished)?
+            .complete(completion_message(completion))
+            .map_err(|_| {
+                ExperimentError::new(
+                    ExperimentErrorKind::Internal,
+                    "Experiment background thread panicked",
+                )
+            })
     }
+}
+
+fn already_finished() -> ExperimentError {
+    ExperimentError::new(
+        ExperimentErrorKind::AlreadyFinished,
+        "Experiment run has already finished",
+    )
 }
