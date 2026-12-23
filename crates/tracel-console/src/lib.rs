@@ -13,6 +13,11 @@
 //! [`CredentialSource::from_env`] and [`ProjectRef::from_env`] read each of the three on its own.
 //! Their `from_vars` variants, and [`ProjectHandle::from_vars`], read the variables from a lookup,
 //! `tracel.toml` from a directory and the sign-in from a session store the caller gives.
+//!
+//! An application that keeps its own sign-in hands [`Console::connect`] an
+//! [`AppSession`] over its own [`SessionStore`], through [`TracelCredentials::app_session`]: the
+//! client then renews the session's access token as it expires, with the [`DeviceAuthClient`]
+//! the session was given.
 
 mod console;
 mod datasets;
@@ -30,7 +35,8 @@ pub use domain::{Namespace, NamespaceKind, Organization, Project, User, Visibili
 pub use env::{CredentialSource, ProjectRef, env_from_environment, env_from_vars};
 pub use error::ConsoleError;
 pub use login::{DeviceApproval, DeviceLogin, refresh_session, sign_out};
-pub use tracel_client::console::auth::IssuedAppSession;
+pub use tracel_client::console::auth::{DeviceAuthClient, IssuedAppSession};
 pub use tracel_client::console::{
-    AccessToken, Env, FileSessionStore, RefreshToken, SessionStoreError, TracelCredentials,
+    AccessToken, AppSession, Env, FileSessionStore, RefreshToken, SessionStore, SessionStoreError,
+    StoredAppSession, TracelCredentials,
 };

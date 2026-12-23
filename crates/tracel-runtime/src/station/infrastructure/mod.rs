@@ -12,11 +12,14 @@ use std::time::Duration;
 
 use reqwest::Url;
 use reqwest::blocking::{Client, Response};
+use tracel_artifact::HttpTls;
 use tracing::warn;
 use uuid::Uuid;
 
 use protocol::{FinishJob, RegisterRunner, RunnerEvent};
 use sse::SseParser;
+
+use crate::BoxError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -52,12 +55,16 @@ pub struct StationRunnerClient {
 
 impl StationRunnerClient {
     /// The client of the station at `base_url`, an `http` or `https` URL.
-    pub fn new(base_url: Url) -> Result<Self, reqwest::Error> {
+    pub fn new(base_url: Url) -> Result<Self, BoxError> {
         let events_stream_client = Client::builder()
+            .tls_backend_preconfigured(HttpTls::new()?.into_rustls_config())
             .timeout(None)
             .tcp_keepalive(Duration::from_secs(60))
             .build()?;
-        let short_call_client = Client::builder().timeout(Duration::from_secs(60)).build()?;
+        let short_call_client = Client::builder()
+            .tls_backend_preconfigured(HttpTls::new()?.into_rustls_config())
+            .timeout(Duration::from_secs(60))
+            .build()?;
         Ok(Self {
             base_url,
             events_stream_client,

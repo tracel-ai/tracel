@@ -1,6 +1,8 @@
 use std::io::Read;
 use std::time::Duration;
 
+use crate::HttpTls;
+
 const TRANSFER_SECONDS_ALLOWED_PER_MEGABYTE: u64 = 10;
 
 const MINIMUM_TRANSFER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -94,6 +96,10 @@ impl<O: TransferObserver + ?Sized> TransferObserver for &mut O {
 pub enum TransferError {
     #[error("Transport error: {0}")]
     Transport(String),
+    /// The store answered 400 or 403 to the URL, as S3 does to a presigned URL once the
+    /// credentials that signed it have expired.
+    #[error("Refused by the store with HTTP {status}")]
+    Refused { status: u16 },
 }
 
 /// Generic client interface used for uploading and downloading files, abstracting over the underlying HTTP client or other transport mechanism.
@@ -129,7 +135,10 @@ impl ReqwestTransferClient {
     /// rather than once here. Reqwest's own default is 30 seconds, which no
     /// model larger than a few megabytes survives.
     pub fn new() -> Self {
+        let tls =
+            HttpTls::new().expect("failed to build the TLS config of the HTTP transfer client");
         let http = reqwest::blocking::Client::builder()
+            .tls_backend_preconfigured(tls.into_rustls_config())
             .timeout(None)
             .connect_timeout(CONNECT_TIMEOUT)
             .build()
@@ -186,6 +195,15 @@ impl FileTransferClient for ReqwestTransferClient {
             .send()
             .map_err(|error| transport_failure(&error))?;
 
+        let status = response.status();
+        if matches!(
+            status,
+            reqwest::StatusCode::BAD_REQUEST | reqwest::StatusCode::FORBIDDEN
+        ) {
+            return Err(TransferError::Refused {
+                status: status.as_u16(),
+            });
+        }
         if !response.status().is_success() {
             return Err(transport_failure(
                 &response.error_for_status().err().unwrap(),

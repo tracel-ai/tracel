@@ -17,7 +17,7 @@ jobs:
         uses: actions/checkout@v6
       # --------------------------------------------------------------------------------
       - name: Install Rust
-        uses: tracel-ai/github-actions/install-rust@v11
+        uses: tracel-ai/github-actions/install-rust@v12
         with:
           rust-toolchain: stable
           cache-key: stable-linux
@@ -37,7 +37,7 @@ jobs:
         run: cargo xtask check --features "$FEATURES" lint
       # --------------------------------------------------------------------------------
       - name: Typos
-        uses: tracel-ai/github-actions/check-typos@v11
+        uses: tracel-ai/github-actions/check-typos@v12
       # --------------------------------------------------------------------------------
       - name: Unit Tests
         run: cargo xtask test --features "$FEATURES" unit

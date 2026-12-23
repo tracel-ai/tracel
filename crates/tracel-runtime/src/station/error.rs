@@ -1,3 +1,5 @@
+use crate::BoxError;
+
 /// Fatal runner errors.
 ///
 /// Transient connection losses are retried with backoff and job failures are reported to the
@@ -21,7 +23,7 @@ pub enum RunnerError {
     },
     /// The HTTP client that reaches the station could not be built.
     #[error("failed to build the http client: {0}")]
-    HttpClient(#[source] reqwest::Error),
+    HttpClient(#[source] BoxError),
     /// The runner was given no jobs to serve.
     #[error("no jobs registered")]
     NoJobs,
