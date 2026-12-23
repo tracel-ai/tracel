@@ -36,13 +36,15 @@ impl MetricDefinition {
         }
     }
 
-    /// Says what the metric measures.
+    /// Says what the metric measures, in at most 1,000 characters: a server ignores the definition
+    /// otherwise.
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
         self
     }
 
-    /// Gives the unit of the metric's values.
+    /// Gives the unit of the metric's values, in at most 32 characters: a server ignores the
+    /// definition otherwise.
     pub fn with_unit(mut self, unit: impl Into<String>) -> Self {
         self.unit = Some(unit.into());
         self
@@ -63,62 +65,4 @@ pub enum MetricGoal {
     Minimize,
     /// Higher values are better.
     Maximize,
-}
-
-/// A value of a metric.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MetricValue {
-    /// Metric name.
-    pub name: String,
-    /// Metric value.
-    pub value: f64,
-}
-
-/// Collects `(name, value)` pairs.
-pub fn metric_values(
-    values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
-) -> Vec<MetricValue> {
-    values
-        .into_iter()
-        .map(|(name, value)| MetricValue {
-            name: name.into(),
-            value: value.into(),
-        })
-        .collect()
-}
-
-/// Whether a server stores the values logged with the label `key` = `value`.
-pub fn is_stored_label(key: &str, value: &str) -> bool {
-    let named = (1..=64).contains(&key.len())
-        && key
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte));
-    let valued = (1..=256).contains(&value.chars().count()) && !value.chars().any(char::is_control);
-    named && valued
-}
-
-#[cfg(test)]
-mod tests {
-    use rstest::rstest;
-
-    use super::*;
-
-    #[rstest]
-    #[case::a_word("split", "valid")]
-    #[case::every_kind_of_key_character("Data-set_v1.2", "a")]
-    #[case::a_value_with_spaces("set", "held out")]
-    fn a_label_a_server_stores(#[case] key: &str, #[case] value: &str) {
-        assert!(is_stored_label(key, value));
-    }
-
-    #[rstest]
-    #[case::no_key("", "valid")]
-    #[case::a_key_with_a_space("data set", "valid")]
-    #[case::a_key_too_long(&"k".repeat(65), "valid")]
-    #[case::no_value("split", "")]
-    #[case::a_value_of_two_lines("split", "a\nb")]
-    #[case::a_value_too_long("split", &"v".repeat(257))]
-    fn a_label_a_server_refuses(#[case] key: &str, #[case] value: &str) {
-        assert!(!is_stored_label(key, value));
-    }
 }

@@ -4,10 +4,9 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 
-use crate::session::Event;
+use crate::session::{Event, MetricValue, MetricValues};
 use crate::{
     ActivityEvent, ActivityId, ActivitySpec, ActivityStatus, MetricDefinition, MetricGoal,
-    MetricValue,
 };
 
 /// The file a run appends its events to, one JSON object per line.
@@ -107,11 +106,12 @@ fn non_finite_as_text<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok
 /// The line `event`, which happens at `now`, is recorded as.
 pub fn line(event: Event, now: DateTime<Utc>) -> Line {
     let timestamp = now.to_rfc3339_opts(SecondsFormat::Millis, true);
-    let logged = |labels, values: Vec<MetricValue>, activity: Option<ActivityId>| Values {
+    let logged = |logged: MetricValues| Values {
         time_ms: now.timestamp_millis(),
-        labels,
-        activity: activity.map(ActivityId::as_u64),
-        values: values
+        labels: logged.labels,
+        activity: logged.activity.map(ActivityId::as_u64),
+        values: logged
+            .values
             .into_iter()
             .map(|MetricValue { name, value }| NamedValue { name, value })
             .collect(),
@@ -146,21 +146,12 @@ pub fn line(event: Event, now: DateTime<Utc>) -> Line {
             }),
             axis,
         },
-        Event::Metrics {
+        Event::Metrics { step, values } => Line::Metrics {
             step,
-            labels,
-            values,
-            activity,
-        } => Line::Metrics {
-            step,
-            values: logged(labels, values, activity),
+            values: logged(values),
         },
-        Event::Scalars {
-            labels,
-            values,
-            activity,
-        } => Line::Scalars {
-            values: logged(labels, values, activity),
+        Event::Scalars(values) => Line::Scalars {
+            values: logged(values),
         },
         Event::ArtifactUsed {
             experiment_id,
@@ -222,14 +213,14 @@ mod tests {
     #[case::infinity(f64::INFINITY, json!("+inf"))]
     #[case::negative_infinity(f64::NEG_INFINITY, json!("-inf"))]
     fn a_value_that_diverged_is_not_lost(#[case] value: f64, #[case] expected: Value) {
-        let event = Event::Scalars {
+        let event = Event::Scalars(MetricValues {
             labels: BTreeMap::new(),
+            activity: None,
             values: vec![MetricValue {
                 name: "loss".to_string(),
                 value,
             }],
-            activity: None,
-        };
+        });
 
         let line = serde_json::to_value(line(event, Utc::now())).unwrap();
 

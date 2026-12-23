@@ -59,8 +59,8 @@ impl MockSession {
             .unwrap()
             .iter()
             .filter_map(|event| match event {
-                Event::Metrics { labels, .. } | Event::Scalars { labels, .. } => {
-                    Some(labels.clone())
+                Event::Metrics { values, .. } | Event::Scalars(values) => {
+                    Some(values.labels.clone())
                 }
                 _ => None,
             })
@@ -71,7 +71,7 @@ impl MockSession {
     pub fn series(&self, metric: &str) -> Vec<(u64, f64)> {
         let events = self.events.lock().unwrap();
         let points = events.iter().filter_map(|event| match event {
-            Event::Metrics { step, values, .. } => Some((*step, values)),
+            Event::Metrics { step, values } => Some((*step, &values.values)),
             _ => None,
         });
         points

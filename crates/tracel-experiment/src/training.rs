@@ -135,7 +135,7 @@ impl TrainingLogger {
     /// Logs the results of a test on `set`, one of several test sets.
     pub fn log_test_set(
         &self,
-        set: impl Into<String>,
+        set: impl ToString,
         values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
     ) {
         self.experiment
@@ -295,7 +295,7 @@ mod tests {
 
         assert!(matches!(
             training.events().as_slice(),
-            [Event::Scalars { labels, .. }] if *labels == expected
+            [Event::Scalars(values)] if values.labels == expected
         ));
     }
 }

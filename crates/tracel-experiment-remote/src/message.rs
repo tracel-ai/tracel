@@ -1,17 +1,16 @@
 //! What a session records, as the messages of the remote experiment protocol.
 
-use std::collections::BTreeMap;
-
 use chrono::{DateTime, Utc};
 use tracel_client::MetricGoal as WireMetricGoal;
 use tracel_client::websocket::{
     ActivityEventRequest, ActivityMeterRequest, ActivityRequest, ActivityStatusRequest,
     ExperimentCompletion as WireCompletion, ExperimentMessage, InputUsed, LogEntry, LogEntryLevel,
-    MetricDefinition, MetricPoints, MetricValues, NamedMetricValue, TimedActivityEvent,
+    MetricDefinition, MetricPoints, MetricValues as WireValues, NamedMetricValue,
+    TimedActivityEvent,
 };
-use tracel_experiment::session::{Event, ExperimentCompletion};
+use tracel_experiment::session::{Event, ExperimentCompletion, MetricValue, MetricValues};
 use tracel_experiment::{
-    ActivityEvent, ActivityId, ActivityStatus, LogLevel, LogRecord, MetricGoal, MetricValue,
+    ActivityEvent, ActivityId, ActivityStatus, LogLevel, LogRecord, MetricGoal,
 };
 
 /// The message that reports `event`, which happens at `now`.
@@ -31,23 +30,14 @@ pub fn event_message(event: Event, now: DateTime<Utc>) -> ExperimentMessage {
                 axis: definition.axis,
             }],
         },
-        Event::Metrics {
-            step,
-            labels,
-            values,
-            activity,
-        } => ExperimentMessage::Metrics {
+        Event::Metrics { step, values } => ExperimentMessage::Metrics {
             records: vec![MetricPoints {
                 step,
-                values: to_wire_values(labels, values, activity, now),
+                values: to_wire_values(values, now),
             }],
         },
-        Event::Scalars {
-            labels,
-            values,
-            activity,
-        } => ExperimentMessage::Scalars {
-            records: vec![to_wire_values(labels, values, activity, now)],
+        Event::Scalars(values) => ExperimentMessage::Scalars {
+            records: vec![to_wire_values(values, now)],
         },
         Event::ArtifactUsed {
             experiment_id: _,
@@ -89,17 +79,13 @@ fn to_wire_goal(goal: MetricGoal) -> WireMetricGoal {
     }
 }
 
-fn to_wire_values(
-    labels: BTreeMap<String, String>,
-    values: Vec<MetricValue>,
-    activity: Option<ActivityId>,
-    now: DateTime<Utc>,
-) -> MetricValues {
-    MetricValues {
+fn to_wire_values(logged: MetricValues, now: DateTime<Utc>) -> WireValues {
+    WireValues {
         time_ms: now.timestamp_millis(),
-        labels,
-        activity: activity.map(ActivityId::as_u64),
-        values: values
+        labels: logged.labels,
+        activity: logged.activity.map(ActivityId::as_u64),
+        values: logged
+            .values
             .into_iter()
             .map(|MetricValue { name, value }| NamedMetricValue { name, value })
             .collect(),

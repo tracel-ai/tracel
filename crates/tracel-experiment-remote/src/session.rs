@@ -8,6 +8,7 @@ use tracel_experiment::error::{ExperimentError, ExperimentErrorKind};
 use tracel_experiment::session::{BundleFn, Event, ExperimentCompletion, ExperimentSession};
 use tracel_experiment::{ArtifactKind, ExperimentRunControl};
 
+use crate::labels::RefusedLabels;
 use crate::message::{completion_message, event_message};
 use crate::queue::MessageQueue;
 use crate::socket::{ExperimentSocket, Retry};
@@ -45,6 +46,7 @@ pub type BoxedArtifactUploader = Box<dyn ArtifactUploader + Send + Sync>;
 pub struct RemoteExperimentSession {
     artifact_uploader: BoxedArtifactUploader,
     socket: Mutex<Option<ExperimentSocket>>,
+    refused_labels: RefusedLabels,
 }
 
 impl RemoteExperimentSession {
@@ -58,6 +60,7 @@ impl RemoteExperimentSession {
         Self {
             artifact_uploader,
             socket: Mutex::new(Some(socket)),
+            refused_labels: RefusedLabels::default(),
         }
     }
 
@@ -78,6 +81,9 @@ const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl ExperimentSession for RemoteExperimentSession {
     fn record_event(&self, event: Event) -> Result<(), ExperimentError> {
+        if let Event::Metrics { values, .. } | Event::Scalars(values) = &event {
+            self.refused_labels.warn(&values.labels);
+        }
         let message = event_message(event, Utc::now());
         self.queue()?.push(message).map_err(|error| {
             ExperimentError::with_source(

@@ -69,7 +69,7 @@ pub use context::{
 };
 pub use control::ExperimentRunControl;
 pub use log::{LogLevel, LogRecord};
-pub use metric::{MetricDefinition, MetricGoal, MetricValue};
+pub use metric::{MetricDefinition, MetricGoal};
 pub use panic_watch::PanicWatch;
 pub use provider::{ExperimentProvider, Experiments};
 
@@ -77,9 +77,8 @@ use crate::activity::AtomicActivityIdAllocator;
 use crate::error::{ExperimentError, ExperimentErrorKind};
 use crate::integration::tracing::registry::{TracingRegistration, TracingRegistry};
 use crate::log::entries;
-use crate::metric::{is_stored_label, metric_values};
 use crate::reader::ExperimentArtifactReader;
-use crate::session::{Event, ExperimentCompletion, ExperimentSession};
+use crate::session::{Event, ExperimentCompletion, ExperimentSession, MetricValue, MetricValues};
 
 /// Opaque identifier for an experiment run.
 ///
@@ -444,21 +443,11 @@ impl ExperimentRunHandle {
     /// ```
     ///
     /// A server stores no value under a label whose key is not 1 to 64 letters, digits, `_`, `.`
-    /// or `-`, or whose value is not 1 to 256 characters of one line. Such a label is logged as a
-    /// warning.
+    /// or `-`, or whose value is not 1 to 256 characters of one line.
     #[must_use]
-    pub fn with_label(&self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        let (key, value) = (key.into(), value.into());
-        if !is_stored_label(&key, &value) {
-            tracing::warn!(
-                key,
-                value,
-                "No server stores the metrics logged with this label"
-            );
-        }
-
+    pub fn with_label(&self, key: impl Into<String>, value: impl ToString) -> Self {
         let mut labels = self.labels.as_ref().clone();
-        labels.insert(key, value);
+        labels.insert(key.into(), value.to_string());
         Self {
             labels: Arc::new(labels),
             ..self.clone()
@@ -581,9 +570,7 @@ impl ExperimentRunHandle {
     ) {
         self.emit(Event::Metrics {
             step,
-            labels: self.labels.as_ref().clone(),
-            values: metric_values(values),
-            activity: self.activity,
+            values: self.metric_values(values),
         });
     }
 
@@ -593,11 +580,25 @@ impl ExperimentRunHandle {
         &self,
         values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
     ) {
-        self.emit(Event::Scalars {
+        self.emit(Event::Scalars(self.metric_values(values)));
+    }
+
+    /// `values` as those of the labels and the activity of this handle.
+    fn metric_values(
+        &self,
+        values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
+    ) -> MetricValues {
+        MetricValues {
             labels: self.labels.as_ref().clone(),
-            values: metric_values(values),
             activity: self.activity,
-        });
+            values: values
+                .into_iter()
+                .map(|(name, value)| MetricValue {
+                    name: name.into(),
+                    value: value.into(),
+                })
+                .collect(),
+        }
     }
 
     /// Encode and persist an artifact.
@@ -799,7 +800,7 @@ mod tests {
     use serde_json::json;
 
     use crate::test_support::{
-        MockRun, MockSession, create_run, create_run_with_control, labels, mock_run, traced,
+        MockRun, MockSession, create_run, create_run_with_control, labels, mock_run,
     };
 
     use super::*;
@@ -809,9 +810,8 @@ mod tests {
 
     fn recorded_activity(event: &Event) -> Option<ActivityId> {
         match event {
-            Event::Log { activity, .. }
-            | Event::Metrics { activity, .. }
-            | Event::Scalars { activity, .. } => *activity,
+            Event::Log { activity, .. } => *activity,
+            Event::Metrics { values, .. } | Event::Scalars(values) => values.activity,
             event => panic!("{event:?} is not telemetry"),
         }
     }
@@ -920,26 +920,11 @@ mod tests {
 
     #[rstest]
     fn an_activity_keeps_the_labels_of_the_handle_it_started_from(mock_run: MockRun) {
-        let fold = mock_run
-            .run
-            .with_label("fold", "2")
-            .activity("fold")
-            .start();
+        let fold = mock_run.run.with_label("fold", 2).activity("fold").start();
 
         fold.log_metrics(1, [("loss", 0.4)]);
 
         assert_eq!(mock_run.session.metric_labels(), [labels([("fold", "2")])]);
-    }
-
-    #[rstest]
-    fn a_label_no_server_stores_is_warned_about(mock_run: MockRun) {
-        traced(|| {
-            mock_run
-                .run
-                .in_scope(|| mock_run.run.with_label("data set", "a"))
-        });
-
-        assert_eq!(mock_run.session.logs()[0].level, LogLevel::Warn);
     }
 
     #[rstest]

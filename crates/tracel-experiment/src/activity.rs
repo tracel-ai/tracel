@@ -376,7 +376,7 @@ impl Activity {
     /// Return a reference whose metrics carry an additional label. See
     /// [`ExperimentRunHandle::with_label`].
     #[must_use]
-    pub fn with_label(&self, key: impl Into<String>, value: impl Into<String>) -> Self {
+    pub fn with_label(&self, key: impl Into<String>, value: impl ToString) -> Self {
         Self {
             handle: self.handle.with_label(key, value),
             state: self.state.clone(),

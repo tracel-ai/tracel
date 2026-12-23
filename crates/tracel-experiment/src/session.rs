@@ -4,46 +4,60 @@ use std::sync::Arc;
 use tracel_artifact::bundle::FsBundle;
 
 use crate::{
-    ArtifactKind, ExperimentId, MetricDefinition, MetricValue,
+    ArtifactKind, ExperimentId, MetricDefinition,
     activity::{ActivityEvent, ActivityId},
     error::ExperimentError,
     log::LogRecord,
     reader::ArtifactRef,
 };
 
+/// What a run records, as its backend receives it.
 #[derive(Debug, Clone)]
 pub enum Event {
+    /// The input arguments of the run, which replace those before.
     Args(serde_json::Value),
+    /// A named configuration.
     Config {
         name: String,
         value: serde_json::Value,
     },
+    /// A log record, of an activity or of the run itself.
     Log {
         record: LogRecord,
         activity: Option<ActivityId>,
     },
+    /// What a metric is, which replaces what was said of it before.
     MetricDefinition {
         name: String,
         definition: MetricDefinition,
     },
     /// Values of metrics at a step.
-    Metrics {
-        step: u64,
-        labels: BTreeMap<String, String>,
-        values: Vec<MetricValue>,
-        activity: Option<ActivityId>,
-    },
+    Metrics { step: u64, values: MetricValues },
     /// Values with no step, of which the last of a series stands.
-    Scalars {
-        labels: BTreeMap<String, String>,
-        values: Vec<MetricValue>,
-        activity: Option<ActivityId>,
-    },
+    Scalars(MetricValues),
+    /// An artifact the run loaded.
     ArtifactUsed {
         experiment_id: ExperimentId,
         reference: ArtifactRef,
     },
+    /// The start, the progress or the end of an activity.
     Activity(ActivityEvent),
+}
+
+/// Values of metrics logged together. The name of each, the labels and the activity identify its
+/// series.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetricValues {
+    pub labels: BTreeMap<String, String>,
+    pub activity: Option<ActivityId>,
+    pub values: Vec<MetricValue>,
+}
+
+/// A value of a metric.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetricValue {
+    pub name: String,
+    pub value: f64,
 }
 
 /// Final completion state recorded for an experiment run.
@@ -60,6 +74,7 @@ pub type BundleFn<'a> = dyn FnOnce(&mut FsBundle) -> Result<(), ExperimentError>
 
 /// Session-level implementation for the active experiment run.
 pub trait ExperimentSession: Send + Sync {
+    /// Records `event`.
     fn record_event(&self, event: Event) -> Result<(), ExperimentError>;
 
     /// Block until every event recorded so far has left the process.
@@ -67,12 +82,15 @@ pub trait ExperimentSession: Send + Sync {
         Ok(())
     }
 
+    /// Stores the bundle `artifact` writes, under `name`.
     fn save_artifact(
         &self,
         name: &str,
         kind: ArtifactKind,
         artifact: Box<BundleFn>,
     ) -> Result<(), ExperimentError>;
+
+    /// Records how the run ended. Nothing is recorded after it.
     fn finish(&self, completion: ExperimentCompletion) -> Result<(), ExperimentError>;
 }
 
