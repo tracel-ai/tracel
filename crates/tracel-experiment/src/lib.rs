@@ -15,13 +15,13 @@
 //! telemetry sink was unavailable. Use [`ExperimentRunHandle::is_active`] to branch on liveness.
 //!
 //! A metric is logged at a step with [`ExperimentRunHandle::log_metrics`], or without one with
-//! [`ExperimentRunHandle::log_scalars`]; [`training::TrainingRecorder`] records those of a training loop.
+//! [`ExperimentRunHandle::log_scalars`]; [`training::TrainingLogger`] logs those of a training loop.
 //!
 //! Optional capabilities are exposed through extension traits:
 //! - [`ExperimentGlobalExt`] for ambient thread-local experiment context.
-//! - `integration::training::ExperimentTrainingExt` for Burn `train` adapters (behind the `burn`
+//! - `integration::burn::ExperimentTrainingExt` for Burn `train` adapters (behind the `burn`
 //!   feature).
-//! - `integration::training::SupervisedTrainingExperimentExt` for one-line Burn builder wiring
+//! - `integration::burn::SupervisedTrainingExperimentExt` for one-line Burn builder wiring
 //!   (behind the `burn` feature).
 //! - [`integration::tracing::ExperimentTracingExt`] for tracing span helpers.
 //!
@@ -319,7 +319,8 @@ impl ExperimentRun {
     /// Mark the run as successful and finalize the backend session.
     ///
     /// A run dropped without calling [`Self::finish`] or [`Self::fail`] is finalized as failed.
-    /// Any cloned [`ExperimentRunHandle`] becomes inactive afterwards.
+    /// Any cloned [`ExperimentRunHandle`] becomes inactive afterwards. This waits for what the run
+    /// recorded to reach the backend, up to about a minute when a server cannot be reached.
     pub fn finish(self) -> Result<(), ExperimentError> {
         self.complete(ExperimentCompletion::Success)
     }
@@ -564,6 +565,9 @@ impl ExperimentRunHandle {
     /// The name, the [labels](Self::with_label) and the activity of a value identify its series.
     /// Series need not share their steps, and a value logged again at a step replaces the one
     /// before.
+    ///
+    /// An activity that lasts one epoch makes a series of that epoch alone: log through the run, or
+    /// an activity that lasts the whole training, for one curve.
     ///
     /// ```no_run
     /// # fn log(run: &tracel_experiment::ExperimentRun, step: u64, loss: f64, rate: f64) {

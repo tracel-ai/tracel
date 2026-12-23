@@ -1,6 +1,4 @@
-//! Recording the metrics of a training loop.
-
-use std::collections::HashMap;
+//! Logging the metrics of a training loop.
 
 use crate::{ExperimentRunHandle, MetricDefinition};
 
@@ -9,12 +7,12 @@ pub const EPOCH: &str = "epoch";
 /// The label that tells the values of the training, validation and test data apart.
 pub const SPLIT: &str = "split";
 /// The label of a value computed over several steps, which says over what.
-pub const AGGREGATE: &str = "agg";
+pub const AGGREGATE: &str = "aggregate";
 /// The label that tells test sets apart.
 pub const TEST_SET: &str = "set";
 
-/// The data an epoch goes over.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// The data a training loop goes over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Split {
     /// The data the model trains on.
     Train,
@@ -22,102 +20,101 @@ pub enum Split {
     Valid,
 }
 
-/// Records the metrics of a training loop, so that every loop's are charted and compared alike.
+/// Logs the metrics of a training loop, so that every loop's are charted and compared alike.
 ///
-/// The step of a value is how many batches the loop had trained on. [`EPOCH`] is a metric the
-/// others can be charted against, and the label [`SPLIT`] says which data a value comes from.
+/// The step of a value is how many batches the loop had trained on, and the label [`SPLIT`] says
+/// which data it comes from. A loop that has epochs says when each one starts, which makes
+/// [`EPOCH`] a metric the others can be charted against.
 ///
 /// ```no_run
 /// use tracel_experiment::ExperimentRun;
-/// use tracel_experiment::training::{Split, TrainingRecorder};
+/// use tracel_experiment::training::{Split, TrainingLogger};
 ///
 /// fn train(run: &ExperimentRun) {
-///     let mut recorder = TrainingRecorder::new(run);
+///     let mut training = TrainingLogger::new(run);
 ///     for epoch in 1..=10 {
+///         training.start_epoch(epoch);
 ///         for batch in 0..100 {
 ///             let loss = 1.0 / (epoch * 100 + batch) as f64;
-///             recorder.record_batch(epoch, [("loss", loss)]);
+///             training.log_batch([("loss", loss)]);
 ///         }
-///         recorder.record_epoch(epoch, Split::Valid, [("loss", 0.2), ("accuracy", 0.9)]);
+///         training.log_split(Split::Valid, [("loss", 0.2), ("accuracy", 0.9)]);
 ///     }
-///     recorder.record_test(None, [("accuracy", 0.88)]);
+///     training.log_test([("accuracy", 0.88)]);
 /// }
 /// ```
-pub struct TrainingRecorder {
+///
+/// Each training has a logger of its own. Those of one run replace each other's values, unless
+/// each logs through an activity or under a label of its own, such as the fold of a
+/// cross-validation.
+pub struct TrainingLogger {
     experiment: ExperimentRunHandle,
     step: u64,
-    epoch: Option<usize>,
-    epoch_values: HashMap<EpochValue, f64>,
+    epoch: Option<u64>,
+    is_epoch_new: bool,
 }
 
-#[derive(PartialEq, Eq, Hash)]
-struct EpochValue {
-    metric: String,
-    epoch: usize,
-    split: Split,
-}
-
-impl TrainingRecorder {
-    /// Records to `experiment`, a run, an activity or a handle of one.
+impl TrainingLogger {
+    /// Logs to `experiment`, a run, an activity or a handle of one.
     pub fn new(experiment: impl Into<ExperimentRunHandle>) -> Self {
         Self {
             experiment: experiment.into(),
             step: 0,
             epoch: None,
-            epoch_values: HashMap::new(),
+            is_epoch_new: false,
         }
     }
 
+    /// Continues from `step`, the count of batches a resumed training had already trained on.
+    #[must_use]
+    pub fn with_step(mut self, step: u64) -> Self {
+        self.step = step;
+        self
+    }
+
     /// How many batches the loop has trained on: the step to log other metrics at so they line up
-    /// with those recorded here.
+    /// with those logged here.
     pub fn step(&self) -> u64 {
         self.step
     }
 
-    /// Records the values of one training batch of `epoch`, at the next step.
-    pub fn record_batch(
-        &mut self,
-        epoch: usize,
-        values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
-    ) {
-        self.step += 1;
-        if self.epoch.replace(epoch) != Some(epoch) {
+    /// Says that what is logged from now on belongs to `epoch`.
+    ///
+    /// An epoch takes at least one step, so that one with no batch logged still has a place of its
+    /// own. Starting the current epoch again changes nothing.
+    pub fn start_epoch(&mut self, epoch: u64) {
+        if self.epoch.is_none() {
             self.experiment
                 .define_metric(EPOCH, MetricDefinition::axis());
-            self.experiment
-                .log_metrics(self.step, [(EPOCH, epoch as f64)]);
         }
+        if self.epoch.replace(epoch) != Some(epoch) {
+            self.is_epoch_new = true;
+        }
+    }
+
+    /// Logs the values of one training batch, at the next step.
+    pub fn log_batch(
+        &mut self,
+        values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
+    ) {
+        self.advance();
         self.experiment
             .with_label(SPLIT, "train")
             .log_metrics(self.step, values);
     }
 
-    /// Records the values of the whole of `epoch` over the data of `split`, at the current step.
+    /// Logs values computed over the whole data of `split`, at the current step.
     ///
     /// Those of the training data carry the label [`AGGREGATE`], since the batches have values of
     /// the same names.
-    pub fn record_epoch(
+    pub fn log_split(
         &mut self,
-        epoch: usize,
         split: Split,
         values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
     ) {
-        let values: Vec<(String, f64)> = values
-            .into_iter()
-            .map(|(name, value)| (name.into(), value.into()))
-            .collect();
-        for (metric, value) in &values {
-            let metric = metric.clone();
-            self.epoch_values.insert(
-                EpochValue {
-                    metric,
-                    epoch,
-                    split,
-                },
-                *value,
-            );
+        if self.is_epoch_new {
+            self.advance();
         }
-
         let labelled = match split {
             Split::Train => self
                 .experiment
@@ -128,34 +125,40 @@ impl TrainingRecorder {
         labelled.log_metrics(self.step, values);
     }
 
-    /// Records the results of a test, on the test set named `set` when there are several.
-    pub fn record_test(
-        &mut self,
-        set: Option<&str>,
-        values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
-    ) {
-        let test = self.experiment.with_label(SPLIT, "test");
-        let test = match set {
-            Some(set) => test.with_label(TEST_SET, set),
-            None => test,
-        };
-        test.log_scalars(values);
+    /// Logs the results of a test.
+    pub fn log_test(&self, values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>) {
+        self.experiment
+            .with_label(SPLIT, "test")
+            .log_scalars(values);
     }
 
-    /// The value [`record_epoch`](Self::record_epoch) recorded of `metric` for `epoch` and
-    /// `split`, to decide with it whether to stop or which checkpoint is the best.
-    pub fn epoch_value(&self, metric: &str, epoch: usize, split: Split) -> Option<f64> {
-        let key = EpochValue {
-            metric: metric.to_string(),
-            epoch,
-            split,
-        };
-        self.epoch_values.get(&key).copied()
+    /// Logs the results of a test on `set`, one of several test sets.
+    pub fn log_test_set(
+        &self,
+        set: impl Into<String>,
+        values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
+    ) {
+        self.experiment
+            .with_label(SPLIT, "test")
+            .with_label(TEST_SET, set)
+            .log_scalars(values);
+    }
+
+    fn advance(&mut self) {
+        self.step += 1;
+        if let Some(epoch) = self.epoch
+            && std::mem::take(&mut self.is_epoch_new)
+        {
+            self.experiment
+                .log_metrics(self.step, [(EPOCH, epoch as f64)]);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use rstest::{fixture, rstest};
 
     use super::*;
@@ -163,7 +166,7 @@ mod tests {
     use crate::test_support::{MockRun, labels, mock_run};
 
     struct Training {
-        recorder: TrainingRecorder,
+        logger: TrainingLogger,
         run: MockRun,
     }
 
@@ -176,16 +179,18 @@ mod tests {
     #[fixture]
     fn training(mock_run: MockRun) -> Training {
         Training {
-            recorder: TrainingRecorder::new(&mock_run.run),
+            logger: TrainingLogger::new(&mock_run.run),
             run: mock_run,
         }
     }
 
     #[rstest]
     fn each_batch_is_a_step_whatever_its_epoch(mut training: Training) {
-        training.recorder.record_batch(1, [("loss", 0.4)]);
-        training.recorder.record_batch(1, [("loss", 0.3)]);
-        training.recorder.record_batch(2, [("loss", 0.2)]);
+        training.logger.start_epoch(1);
+        training.logger.log_batch([("loss", 0.4)]);
+        training.logger.log_batch([("loss", 0.3)]);
+        training.logger.start_epoch(2);
+        training.logger.log_batch([("loss", 0.2)]);
 
         assert_eq!(
             training.run.session.series("loss"),
@@ -194,94 +199,103 @@ mod tests {
     }
 
     #[rstest]
+    fn a_resumed_training_continues_from_its_step(training: Training) {
+        let mut resumed = training.logger.with_step(200);
+
+        resumed.log_batch([("loss", 0.4)]);
+
+        assert_eq!(training.run.session.series("loss"), [(201, 0.4)]);
+    }
+
+    #[rstest]
     fn an_epoch_is_a_point_at_the_step_of_its_first_batch(mut training: Training) {
-        training.recorder.record_batch(4, [("loss", 0.4)]);
-        training.recorder.record_batch(4, [("loss", 0.3)]);
-        training.recorder.record_batch(5, [("loss", 0.2)]);
+        training.logger.start_epoch(4);
+        training.logger.log_batch([("loss", 0.4)]);
+        training.logger.log_batch([("loss", 0.3)]);
+        training.logger.start_epoch(5);
+        training.logger.log_batch([("loss", 0.2)]);
 
         assert_eq!(training.run.session.series(EPOCH), [(1, 4.0), (3, 5.0)]);
     }
 
     #[rstest]
+    fn starting_the_current_epoch_again_changes_nothing(mut training: Training) {
+        training.logger.start_epoch(1);
+        training.logger.log_batch([("loss", 0.4)]);
+        training.logger.start_epoch(1);
+        training.logger.log_batch([("loss", 0.3)]);
+
+        assert_eq!(training.run.session.series(EPOCH), [(1, 1.0)]);
+    }
+
+    #[rstest]
+    #[case::the_values_of_the_epoch("accuracy", &[(1, 0.8), (2, 0.9)])]
+    #[case::the_epoch_itself(EPOCH, &[(1, 1.0), (2, 2.0)])]
+    fn epochs_without_a_batch_do_not_replace_each_other(
+        mut training: Training,
+        #[case] metric: &str,
+        #[case] points: &[(u64, f64)],
+    ) {
+        training.logger.start_epoch(1);
+        training.logger.log_split(Split::Valid, [("accuracy", 0.8)]);
+        training.logger.start_epoch(2);
+        training.logger.log_split(Split::Valid, [("accuracy", 0.9)]);
+
+        assert_eq!(training.run.session.series(metric), points);
+    }
+
+    #[rstest]
     fn other_metrics_can_be_charted_against_the_epoch(mut training: Training) {
-        training.recorder.record_batch(1, [("loss", 0.4)]);
+        training.logger.start_epoch(1);
 
         assert!(matches!(
-            training.events().first(),
-            Some(Event::MetricDefinition { name, definition })
-                if name == EPOCH && definition.axis
+            training.events().as_slice(),
+            [Event::MetricDefinition { name, definition }] if name == EPOCH && definition.axis
         ));
     }
 
     #[rstest]
-    #[case::train(Split::Train, &[(SPLIT, "train"), (AGGREGATE, EPOCH)])]
-    #[case::valid(Split::Valid, &[(SPLIT, "valid")])]
-    fn the_values_of_an_epoch_say_their_split_and_never_mix_with_a_batchs(
+    #[case::train(Split::Train, labels([(SPLIT, "train"), (AGGREGATE, EPOCH)]))]
+    #[case::valid(Split::Valid, labels([(SPLIT, "valid")]))]
+    fn the_values_of_a_split_say_which_and_never_mix_with_a_batchs(
         mut training: Training,
         #[case] split: Split,
-        #[case] expected: &[(&str, &str)],
+        #[case] expected: BTreeMap<String, String>,
     ) {
-        training.recorder.record_epoch(1, split, [("loss", 0.35)]);
+        training.logger.log_split(split, [("loss", 0.35)]);
 
-        let expected = expected
-            .iter()
-            .map(|(key, value)| (key.to_string(), value.to_string()))
-            .collect();
         assert_eq!(training.run.session.metric_labels(), [expected]);
     }
 
     #[rstest]
-    fn the_values_of_an_epoch_are_at_the_step_of_its_last_batch(mut training: Training) {
-        training.recorder.record_batch(1, [("loss", 0.4)]);
-        training.recorder.record_batch(1, [("loss", 0.3)]);
+    fn the_values_of_a_split_are_at_the_step_of_the_last_batch(mut training: Training) {
+        training.logger.log_batch([("loss", 0.4)]);
+        training.logger.log_batch([("loss", 0.3)]);
 
-        training
-            .recorder
-            .record_epoch(1, Split::Valid, [("accuracy", 0.9)]);
+        training.logger.log_split(Split::Valid, [("accuracy", 0.9)]);
 
         assert_eq!(training.run.session.series("accuracy"), [(2, 0.9)]);
     }
 
     #[rstest]
-    #[case::the_only_set(None, labels([(SPLIT, "test")]))]
-    #[case::a_named_set(Some("rotation"), labels([(SPLIT, "test"), (TEST_SET, "rotation")]))]
+    #[case::the_only_set(
+        |training: &TrainingLogger| training.log_test([("accuracy", 0.88)]),
+        labels([(SPLIT, "test")])
+    )]
+    #[case::a_named_set(
+        |training: &TrainingLogger| training.log_test_set("rotation", [("accuracy", 0.88)]),
+        labels([(SPLIT, "test"), (TEST_SET, "rotation")])
+    )]
     fn test_results_are_scalars_of_their_set(
-        mut training: Training,
-        #[case] set: Option<&str>,
-        #[case] expected: std::collections::BTreeMap<String, String>,
+        training: Training,
+        #[case] log: fn(&TrainingLogger),
+        #[case] expected: BTreeMap<String, String>,
     ) {
-        training.recorder.record_test(set, [("accuracy", 0.88)]);
+        log(&training.logger);
 
         assert!(matches!(
             training.events().as_slice(),
             [Event::Scalars { labels, .. }] if *labels == expected
         ));
-    }
-
-    #[rstest]
-    fn the_value_of_an_epoch_is_found_by_the_epochs_own_number(mut training: Training) {
-        training
-            .recorder
-            .record_epoch(5, Split::Valid, [("loss", 0.35)]);
-
-        assert_eq!(
-            [1, 5].map(|epoch| training.recorder.epoch_value("loss", epoch, Split::Valid)),
-            [None, Some(0.35)]
-        );
-    }
-
-    #[rstest]
-    fn each_split_of_an_epoch_has_its_own_value(mut training: Training) {
-        training
-            .recorder
-            .record_epoch(1, Split::Train, [("loss", 0.3)]);
-        training
-            .recorder
-            .record_epoch(1, Split::Valid, [("loss", 0.35)]);
-
-        assert_eq!(
-            training.recorder.epoch_value("loss", 1, Split::Train),
-            Some(0.3)
-        );
     }
 }

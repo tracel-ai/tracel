@@ -4,21 +4,22 @@ use burn::train::logger::MetricLogger;
 use burn::train::metric::store::{self, EpochSummary, MetricsUpdate};
 use burn::train::metric::{self, MetricAttributes, MetricId, NumericEntry};
 
-use crate::training::{Split, TrainingRecorder};
+use crate::training::{Split, TrainingLogger};
 use crate::{ExperimentRunHandle, MetricDefinition, MetricGoal};
 
 /// Experiment-backed implementation of Burn's [`MetricLogger`] trait.
 ///
-/// It records what Burn reports with a [`TrainingRecorder`]: the values of each training batch,
-/// and those Burn computes over a whole epoch or test. The values of validation and test batches
-/// are not recorded.
+/// It logs through a [`TrainingLogger`] the values of each training batch, and those Burn computes
+/// over a whole epoch of the training and validation data. The values of single validation batches
+/// are not logged, and neither are those of a test: Burn's evaluator takes no metric logger.
 ///
-/// Prefer [`crate::integration::training::ExperimentTrainingExt::metric_logger`] when you already
+/// Prefer [`crate::integration::burn::ExperimentTrainingExt::metric_logger`] when you already
 /// have an [`ExperimentRun`][crate::ExperimentRun] in scope.
 pub struct ExperimentMetricLogger {
     experiment: ExperimentRunHandle,
-    recorder: TrainingRecorder,
+    training: TrainingLogger,
     metric_names: HashMap<MetricId, String>,
+    epoch_values: HashMap<(String, usize, store::Split), f64>,
 }
 
 impl ExperimentMetricLogger {
@@ -26,15 +27,21 @@ impl ExperimentMetricLogger {
     pub fn new(experiment: impl Into<ExperimentRunHandle>) -> Self {
         let experiment = experiment.into();
         Self {
-            recorder: TrainingRecorder::new(&experiment),
+            training: TrainingLogger::new(&experiment),
             experiment,
             metric_names: HashMap::new(),
+            epoch_values: HashMap::new(),
         }
     }
 }
 
 impl MetricLogger for ExperimentMetricLogger {
     fn log(&mut self, update: MetricsUpdate, epoch: usize, split: &store::Split) {
+        let logged_split = match split {
+            store::Split::Train => Split::Train,
+            store::Split::Valid => Split::Valid,
+            store::Split::Test(_) => return,
+        };
         let mut batch = Vec::new();
         let mut whole = Vec::new();
         for numeric in update.entries_numeric {
@@ -51,19 +58,17 @@ impl MetricLogger for ExperimentMetricLogger {
             values.push((name.clone(), entry.current()));
         }
 
-        if !batch.is_empty() && *split == store::Split::Train {
-            self.recorder.record_batch(epoch, batch);
+        self.training.start_epoch(epoch as u64);
+        if !batch.is_empty() && logged_split == Split::Train {
+            self.training.log_batch(batch);
         }
-        if whole.is_empty() {
-            return;
-        }
-        match split {
-            store::Split::Train => self.recorder.record_epoch(epoch, Split::Train, whole),
-            store::Split::Valid => self.recorder.record_epoch(epoch, Split::Valid, whole),
-            store::Split::Test(set) => {
-                let set = set.as_ref().map(|set| set.as_str());
-                self.recorder.record_test(set, whole);
-            }
+        if !whole.is_empty() {
+            self.epoch_values.extend(
+                whole
+                    .iter()
+                    .map(|(name, value)| ((name.clone(), epoch, split.clone()), *value)),
+            );
+            self.training.log_split(logged_split, whole);
         }
     }
 
@@ -75,13 +80,14 @@ impl MetricLogger for ExperimentMetricLogger {
         epoch: usize,
         split: &store::Split,
     ) -> Result<Vec<NumericEntry>, String> {
-        let split = match split {
-            store::Split::Train => Split::Train,
-            store::Split::Valid => Split::Valid,
-            store::Split::Test(_) => return Ok(Vec::new()),
-        };
-        let value = self.recorder.epoch_value(name, epoch, split);
-        Ok(value.map(NumericEntry::Final).into_iter().collect())
+        let value = self
+            .epoch_values
+            .get(&(name.to_string(), epoch, split.clone()));
+        Ok(value
+            .copied()
+            .map(NumericEntry::Final)
+            .into_iter()
+            .collect())
     }
 
     fn log_metric_definition(&mut self, definition: metric::MetricDefinition) {
@@ -119,8 +125,7 @@ mod tests {
 
     use super::*;
     use crate::session::Event;
-    use crate::test_support::{MockRun, labels, mock_run};
-    use crate::training::{SPLIT, TEST_SET};
+    use crate::test_support::{MockRun, mock_run};
 
     const LOSS: &str = "Loss";
 
@@ -230,7 +235,7 @@ mod tests {
     #[rstest]
     #[case::validation(store::Split::Valid)]
     #[case::test(store::Split::Test(None))]
-    fn a_batch_the_model_does_not_train_on_is_not_recorded(
+    fn a_batch_the_model_does_not_train_on_is_not_logged(
         mut training: BurnTraining,
         #[case] split: store::Split,
     ) {
@@ -240,15 +245,23 @@ mod tests {
     }
 
     #[rstest]
-    fn a_test_is_recorded_under_the_name_of_its_set(mut training: BurnTraining) {
-        let set = Some(Arc::new("rotation".to_string()));
+    fn an_epoch_without_a_numeric_batch_keeps_its_values(mut training: BurnTraining) {
+        training.log(1, &store::Split::Valid, NumericEntry::Final(0.4));
+        training.log(2, &store::Split::Valid, NumericEntry::Final(0.3));
 
-        training.log(1, &store::Split::Test(set), NumericEntry::Final(0.5));
+        assert_eq!(training.run.session.series(LOSS), [(1, 0.4), (2, 0.3)]);
+    }
 
-        assert_eq!(
-            training.run.session.metric_labels(),
-            [labels([(SPLIT, "test"), (TEST_SET, "rotation")])]
-        );
+    #[rstest]
+    fn burn_reads_the_value_of_the_epoch_it_asks_for(mut training: BurnTraining) {
+        training.log(5, &store::Split::Valid, NumericEntry::Final(0.35));
+
+        let read = training
+            .logger
+            .read_numeric(LOSS, 1, &store::Split::Valid)
+            .unwrap();
+
+        assert!(read.is_empty());
     }
 
     #[rstest]

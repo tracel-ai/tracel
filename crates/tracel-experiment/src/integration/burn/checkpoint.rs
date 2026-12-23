@@ -79,7 +79,7 @@ impl<C: Checkpoint> BundleDecode for CheckpointRecordSources<C> {
 
 /// Experiment-backed implementation of Burn's [`Checkpointer`] trait.
 ///
-/// Prefer [`crate::integration::training::ExperimentTrainingExt::checkpointers`] when you
+/// Prefer [`crate::integration::burn::ExperimentTrainingExt::checkpointers`] when you
 /// already have an [`ExperimentRun`][crate::ExperimentRun] in scope.
 #[derive(Clone)]
 pub struct ExperimentCheckpointer {

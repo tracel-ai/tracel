@@ -19,7 +19,7 @@ impl Cancellable for LinkedInterrupter {
 /// When the run is cancelled, the returned interrupter will request a graceful stop from any
 /// training loop that checks it.
 ///
-/// Prefer [`crate::integration::training::ExperimentTrainingExt::interrupter`] when you already
+/// Prefer [`crate::integration::burn::ExperimentTrainingExt::interrupter`] when you already
 /// have an [`ExperimentRun`][crate::ExperimentRun] in scope.
 pub fn experiment_interrupter(experiment: impl Into<ExperimentRunHandle>) -> Interrupter {
     let cancel_token = experiment.into().cancel_token();

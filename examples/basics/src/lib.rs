@@ -85,7 +85,7 @@ impl Inference for WordTokenizer {
 /// tracking, per-batch metrics, progress logs, and cancellation. Only the per-step math is fake.
 pub mod training {
     use serde::{Deserialize, Serialize};
-    use tracel::experiment::training::{Split, TrainingRecorder};
+    use tracel::experiment::training::{Split, TrainingLogger};
     use tracel::experiment::{ExperimentRun, MetricDefinition, MetricGoal};
 
     type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -121,7 +121,7 @@ pub mod training {
                 .with_unit("ratio")
                 .with_goal(MetricGoal::Maximize),
         );
-        let mut recorder = TrainingRecorder::new(experiment);
+        let mut training = TrainingLogger::new(experiment);
 
         let total_steps = (config.epochs * config.batches_per_epoch) as f64;
 
@@ -132,6 +132,7 @@ pub mod training {
             .start();
 
         for epoch in 1..=config.epochs {
+            training.start_epoch(epoch as u64);
             let epoch_activity = run
                 .activity(format!("epoch {epoch}"))
                 .meter(config.batches_per_epoch as u64, "batch")
@@ -155,7 +156,7 @@ pub mod training {
                 let loss = 1.2 / (1.0 + step * 0.3);
                 let accuracy = (0.5 + step / total_steps * 0.45).min(0.97);
 
-                recorder.record_batch(epoch, [("loss", loss), ("accuracy", accuracy)]);
+                training.log_batch([("loss", loss), ("accuracy", accuracy)]);
 
                 loss_sum += loss;
                 accuracy_sum += accuracy;
@@ -172,8 +173,7 @@ pub mod training {
 
             let mean_loss = loss_sum / config.batches_per_epoch as f64;
             let mean_accuracy = accuracy_sum / config.batches_per_epoch as f64;
-            recorder.record_epoch(
-                epoch,
+            training.log_split(
                 Split::Train,
                 [("loss", mean_loss), ("accuracy", mean_accuracy)],
             );
