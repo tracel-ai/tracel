@@ -12,16 +12,11 @@ use std::{
     },
 };
 
-use serde::Serialize;
-use tracel_artifact::bundle::{BundleDecode, BundleEncode};
-
+use crate::ExperimentRunHandle;
 use crate::cancellation::CancelToken;
-use crate::context::CurrentExperimentGuard;
 use crate::control::ExperimentRunControl;
-use crate::error::ExperimentError;
 use crate::log::entries;
 use crate::session::Event;
-use crate::{ArtifactKind, ExperimentId, ExperimentRunHandle, LogRecord, MetricDefinition};
 
 /// Opaque non-zero identifier for an activity.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Hash)]
@@ -388,116 +383,6 @@ impl Activity {
         }
     }
 
-    /// Log a `trace`-level message.
-    pub fn log_trace(&self, message: impl Into<String>) {
-        self.handle.log(LogRecord::trace(message));
-    }
-
-    /// Log a `debug`-level message.
-    pub fn log_debug(&self, message: impl Into<String>) {
-        self.handle.log(LogRecord::debug(message));
-    }
-
-    /// Log an `info`-level message.
-    pub fn log_info(&self, message: impl Into<String>) {
-        self.handle.log(LogRecord::info(message));
-    }
-
-    /// Log a `warn`-level message.
-    pub fn log_warn(&self, message: impl Into<String>) {
-        self.handle.log(LogRecord::warn(message));
-    }
-
-    /// Log an `error`-level message.
-    pub fn log_error(&self, message: impl Into<String>) {
-        self.handle.log(LogRecord::error(message));
-    }
-
-    /// Record a structured log entry.
-    pub fn log(&self, record: LogRecord) {
-        self.handle.log(record);
-    }
-
-    /// Log a named configuration object.
-    pub fn log_config<C: Serialize>(
-        &self,
-        name: impl Into<String>,
-        config: &C,
-    ) -> Result<(), ExperimentError> {
-        self.handle.log_config(name, config)
-    }
-
-    /// Say what the metric `name` is. See [`ExperimentRunHandle::define_metric`].
-    pub fn define_metric(&self, name: impl Into<String>, definition: MetricDefinition) {
-        self.handle.define_metric(name, definition);
-    }
-
-    /// Log the values of metrics at `step`, as values of this activity. See
-    /// [`ExperimentRunHandle::log_metrics`].
-    pub fn log_metrics(
-        &self,
-        step: u64,
-        values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
-    ) {
-        self.handle.log_metrics(step, values);
-    }
-
-    /// Log values that have no step, as values of this activity. See
-    /// [`ExperimentRunHandle::log_scalars`].
-    pub fn log_scalars(
-        &self,
-        values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
-    ) {
-        self.handle.log_scalars(values);
-    }
-
-    /// Encode and persist an artifact.
-    pub fn save_artifact<E: BundleEncode>(
-        &self,
-        name: impl AsRef<str>,
-        kind: ArtifactKind,
-        artifact: E,
-        settings: &E::Settings,
-    ) -> Result<(), ExperimentError> {
-        self.handle.save_artifact(name, kind, artifact, settings)
-    }
-
-    /// Load and decode an artifact from a compatible experiment identifier.
-    pub fn use_artifact<D: BundleDecode>(
-        &self,
-        experiment_id: impl Into<ExperimentId>,
-        name: impl AsRef<str>,
-        settings: &D::Settings,
-    ) -> Result<D, ExperimentError> {
-        self.handle.use_artifact(experiment_id, name, settings)
-    }
-
-    /// Create a child activity builder.
-    pub fn activity(&self, name: impl Into<String>) -> ActivityBuilder {
-        self.handle.activity(name)
-    }
-
-    /// Return the activity cancellation token.
-    pub fn cancel_token(&self) -> CancelToken {
-        self.handle.cancel_token()
-    }
-
-    /// Return whether cancellation has been requested for this activity.
-    ///
-    /// This is a cooperative signal inherited from the run or parent activity. It does not force
-    /// the activity's terminal status.
-    pub fn is_cancel_requested(&self) -> bool {
-        self.handle.cancel_token().is_cancelled()
-    }
-
-    /// Return whether the underlying run is still accepting telemetry.
-    ///
-    /// Telemetry emitted against an inactive run is discarded rather than reported as an error, so
-    /// use this when you need to branch on liveness.
-    pub fn is_active(&self) -> bool {
-        self.handle.is_active()
-    }
-
     /// Increase the current progress value by `delta` and emit the absolute result.
     ///
     /// Activities without a declared meter accept updates as open-ended counts.
@@ -535,16 +420,6 @@ impl Activity {
         }));
     }
 
-    /// Enter this activity as the ambient telemetry context on the current thread.
-    pub fn enter(&self) -> CurrentExperimentGuard {
-        self.handle.enter()
-    }
-
-    /// Run a closure with this activity installed as the ambient telemetry context.
-    pub fn in_scope<T>(&self, f: impl FnOnce() -> T) -> T {
-        self.handle.in_scope(f)
-    }
-
     fn report_update(&self, current: u64) {
         self.handle.emit(Event::Activity(ActivityEvent::Updated {
             id: self.state.id,
@@ -568,6 +443,15 @@ impl Activity {
                 .control
                 .unregister_activity_cancellation(self.state.id);
         }
+    }
+}
+
+/// What an activity records goes through its handle, which attributes it to the activity.
+impl std::ops::Deref for Activity {
+    type Target = ExperimentRunHandle;
+
+    fn deref(&self) -> &Self::Target {
+        &self.handle
     }
 }
 

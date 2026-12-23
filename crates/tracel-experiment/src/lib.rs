@@ -14,8 +14,8 @@
 //! to serialize, or an artifact that could not be encoded, stored, or loaded — never that the
 //! telemetry sink was unavailable. Use [`ExperimentRunHandle::is_active`] to branch on liveness.
 //!
-//! A metric is logged at a step with [`ExperimentRun::log_metrics`], or without one with
-//! [`ExperimentRun::log_scalars`]; [`training::TrainingRecorder`] records those of a training loop.
+//! A metric is logged at a step with [`ExperimentRunHandle::log_metrics`], or without one with
+//! [`ExperimentRunHandle::log_scalars`]; [`training::TrainingRecorder`] records those of a training loop.
 //!
 //! Optional capabilities are exposed through extension traits:
 //! - [`ExperimentGlobalExt`] for ambient thread-local experiment context.
@@ -32,6 +32,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::Deref;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -163,8 +164,8 @@ struct ExperimentMetadata {
 /// events, persist artifacts, and expose a cancellation token to child work. When that token is
 /// cancelled while the run is active, the run logs a warning that a stop was requested, once.
 ///
-/// Use [`ExperimentRun::handle`] when you need to share logging and artifact access without
-/// transferring lifecycle ownership.
+/// It logs and saves through its [`ExperimentRunHandle`], which it derefs to. Use
+/// [`ExperimentRun::handle`] to share that access without transferring lifecycle ownership.
 ///
 /// A run ends as completed only through [`Self::finish`]. One dropped before [`Self::finish`] or
 /// [`Self::fail`] ends as failed: with the panic's message while a panic unwinds it, and otherwise
@@ -305,15 +306,7 @@ impl ExperimentRun {
         panic_watch::watch(self.handle())
     }
 
-    /// Return a cancellation token that can be linked to child work.
-    ///
-    /// Cancelling the token does not finish the run: it broadcasts cancellation to linked tasks
-    /// and adapters, and the run logs, once, that a stop was requested.
-    pub fn cancel_token(&self) -> CancelToken {
-        self.inner.control.cancel_token()
-    }
-
-    /// Ask the run to stop: cancels its [`cancel_token`](Self::cancel_token).
+    /// Ask the run to stop: cancels its [`cancel_token`](ExperimentRunHandle::cancel_token).
     ///
     /// The run remains usable. It still ends as completed or failed, as [`Self::finish`],
     /// [`Self::fail`] or dropping it records.
@@ -336,11 +329,6 @@ impl ExperimentRun {
     /// Any cloned [`ExperimentRunHandle`] becomes inactive afterwards.
     pub fn fail(self, reason: impl Into<String>) -> Result<(), ExperimentError> {
         self.complete(ExperimentCompletion::Failed(reason.into()))
-    }
-
-    /// Borrow the identifier for the underlying run.
-    pub fn id(&self) -> &ExperimentId {
-        self.handle.id()
     }
 
     /// Log the serialized input arguments for the run, such as the configuration it trains with,
@@ -368,93 +356,6 @@ impl ExperimentRun {
         self.handle.emit(Event::Args(args));
     }
 
-    /// Log a `trace`-level message.
-    pub fn log_trace(&self, message: impl Into<String>) {
-        self.handle.log(LogRecord::trace(message));
-    }
-
-    /// Log a `debug`-level message.
-    pub fn log_debug(&self, message: impl Into<String>) {
-        self.handle.log(LogRecord::debug(message));
-    }
-
-    /// Log an `info`-level message.
-    pub fn log_info(&self, message: impl Into<String>) {
-        self.handle.log(LogRecord::info(message));
-    }
-
-    /// Log a `warn`-level message.
-    pub fn log_warn(&self, message: impl Into<String>) {
-        self.handle.log(LogRecord::warn(message));
-    }
-
-    /// Log an `error`-level message.
-    pub fn log_error(&self, message: impl Into<String>) {
-        self.handle.log(LogRecord::error(message));
-    }
-
-    /// Record a structured log entry.
-    pub fn log(&self, record: LogRecord) {
-        self.handle.log(record);
-    }
-
-    /// Log a named configuration object.
-    pub fn log_config<C: Serialize>(
-        &self,
-        name: impl Into<String>,
-        config: &C,
-    ) -> Result<(), ExperimentError> {
-        self.handle.log_config(name, config)
-    }
-
-    /// Say what the metric `name` is. See [`ExperimentRunHandle::define_metric`].
-    pub fn define_metric(&self, name: impl Into<String>, definition: MetricDefinition) {
-        self.handle.define_metric(name, definition);
-    }
-
-    /// Log the values of metrics at `step`. See [`ExperimentRunHandle::log_metrics`].
-    pub fn log_metrics(
-        &self,
-        step: u64,
-        values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
-    ) {
-        self.handle.log_metrics(step, values);
-    }
-
-    /// Log values that have no step. See [`ExperimentRunHandle::log_scalars`].
-    pub fn log_scalars(
-        &self,
-        values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
-    ) {
-        self.handle.log_scalars(values);
-    }
-
-    /// Encode and persist an artifact.
-    pub fn save_artifact<E: BundleEncode>(
-        &self,
-        name: impl AsRef<str>,
-        kind: ArtifactKind,
-        artifact: E,
-        settings: &E::Settings,
-    ) -> Result<(), ExperimentError> {
-        self.handle.save_artifact(name, kind, artifact, settings)
-    }
-
-    /// Load and decode an artifact from a compatible experiment identifier.
-    pub fn use_artifact<D: BundleDecode>(
-        &self,
-        experiment_id: impl Into<ExperimentId>,
-        name: impl AsRef<str>,
-        settings: &D::Settings,
-    ) -> Result<D, ExperimentError> {
-        self.handle.use_artifact(experiment_id, name, settings)
-    }
-
-    /// Create a child activity builder.
-    pub fn activity(&self, name: impl Into<String>) -> ActivityBuilder {
-        self.handle.activity(name)
-    }
-
     /// Clone a lightweight [`ExperimentRunHandle`] for async tasks, worker threads, or adapter
     /// objects that should not own run finalization.
     pub fn handle(&self) -> ExperimentRunHandle {
@@ -470,6 +371,15 @@ impl ExperimentRun {
     }
 }
 
+/// What a run records goes through its handle.
+impl Deref for ExperimentRun {
+    type Target = ExperimentRunHandle;
+
+    fn deref(&self) -> &Self::Target {
+        &self.handle
+    }
+}
+
 impl ExperimentRunHandle {
     /// Borrow the identifier of the run this handle points to.
     pub fn id(&self) -> &ExperimentId {
@@ -478,10 +388,19 @@ impl ExperimentRunHandle {
 
     /// Return a cancellation token that can be linked to child work.
     ///
-    /// Cancelling the token does not finish the run; it only broadcasts cancellation to linked
-    /// tasks and adapters.
+    /// Cancelling the token of a run does not finish it: it broadcasts cancellation to linked tasks
+    /// and adapters, and the run logs, once, that a stop was requested. The token of an activity
+    /// reaches only that activity and its children.
     pub fn cancel_token(&self) -> CancelToken {
         self.context_cancel_token.clone()
+    }
+
+    /// Return whether cancellation has been requested.
+    ///
+    /// This is a cooperative signal, inherited from the run or the parent activity. It does not
+    /// force how the run or the activity ends.
+    pub fn is_cancel_requested(&self) -> bool {
+        self.context_cancel_token.is_cancelled()
     }
 
     /// Return a handle whose logs inherit an additional scope attribute.
@@ -518,7 +437,7 @@ impl ExperimentRunHandle {
     ///
     /// ```no_run
     /// # fn log(run: &tracel_experiment::ExperimentRun, step: u64, loss: f64) {
-    /// let valid = run.handle().with_label("split", "valid");
+    /// let valid = run.with_label("split", "valid");
     /// valid.log_metrics(step, [("loss", loss)]);
     /// # }
     /// ```
@@ -941,7 +860,6 @@ mod tests {
     fn an_activity_keeps_the_attributes_of_the_handle_it_started_from(mock_run: MockRun) {
         let guard = mock_run
             .run
-            .handle()
             .with_attribute("pipeline", "cv")
             .activity("fold")
             .start();
@@ -956,7 +874,7 @@ mod tests {
 
     #[rstest]
     fn a_log_through_a_scoped_handle_inherits_its_attributes(mock_run: MockRun) {
-        let scoped = mock_run.run.handle().with_attribute("phase", "train");
+        let scoped = mock_run.run.with_attribute("phase", "train");
 
         scoped.log_warn("slow step");
 
@@ -975,7 +893,6 @@ mod tests {
     ) {
         let labelled = mock_run
             .run
-            .handle()
             .with_label("split", "valid")
             .with_label("set", "held-out");
 
@@ -1001,7 +918,6 @@ mod tests {
     fn an_activity_keeps_the_labels_of_the_handle_it_started_from(mock_run: MockRun) {
         let fold = mock_run
             .run
-            .handle()
             .with_label("fold", "2")
             .activity("fold")
             .start();
@@ -1016,7 +932,7 @@ mod tests {
         traced(|| {
             mock_run
                 .run
-                .in_scope(|| mock_run.run.handle().with_label("data set", "a"))
+                .in_scope(|| mock_run.run.with_label("data set", "a"))
         });
 
         assert_eq!(mock_run.session.logs()[0].level, LogLevel::Warn);
