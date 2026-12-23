@@ -9,7 +9,7 @@ mod test_support;
 
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, Write};
 use std::mem;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -137,7 +137,7 @@ struct LocalExperimentSession {
 
 /// Where a run's events go: appended to its events file, until a write fails or the run finishes.
 enum Events {
-    Recording(BufWriter<Box<dyn Write + Send>>),
+    Recording(Box<dyn Write + Send>),
     Failed(io::Error),
     Finished,
 }
@@ -163,7 +163,7 @@ impl LocalExperimentSession {
     /// `events`.
     fn start_writing(
         root: PathBuf,
-        events: Box<dyn Write + Send>,
+        mut events: Box<dyn Write + Send>,
         name: String,
         num: u64,
         attributes: HashMap<String, Value>,
@@ -173,7 +173,6 @@ impl LocalExperimentSession {
         let attributes = attributes
             .into_iter()
             .map(|(key, value)| Line::Attribute { key, value });
-        let mut events = BufWriter::new(events);
         events.write_all(to_jsonl(attributes)?.as_bytes())?;
         let status = Status::running(name, num);
         status.write(&root.join(STATUS_FILE))?;
@@ -185,19 +184,16 @@ impl LocalExperimentSession {
         })
     }
 
-    /// Runs `write` on the run's events file, unless the run has finished or a write has failed:
+    /// Appends `lines` to the run's events file, unless the run has finished or a write has failed:
     /// the first write that fails ends the recording.
-    fn write_events(
-        &self,
-        write: impl FnOnce(&mut BufWriter<Box<dyn Write + Send>>) -> io::Result<()>,
-    ) -> Result<(), ExperimentError> {
+    fn append(&self, lines: &str) -> Result<(), ExperimentError> {
         let mut events = self.events.lock().unwrap();
         let file = match &mut *events {
             Events::Recording(file) => file,
             Events::Failed(error) => return Err(writer_failed(error)),
             Events::Finished => return Err(already_finished()),
         };
-        write(file).map_err(|error| {
+        file.write_all(lines.as_bytes()).map_err(|error| {
             let failure = writer_failed(&error);
             *events = Events::Failed(error);
             failure
@@ -206,6 +202,8 @@ impl LocalExperimentSession {
 }
 
 impl ExperimentSession for LocalExperimentSession {
+    /// Writes `event` to the run's events file before returning, so a run that is killed keeps
+    /// every event it recorded.
     fn record_event(&self, event: Event) -> Result<(), ExperimentError> {
         let lines = to_jsonl(lines(event)).map_err(|err| {
             ExperimentError::with_source(
@@ -214,11 +212,7 @@ impl ExperimentSession for LocalExperimentSession {
                 err,
             )
         })?;
-        self.write_events(|events| events.write_all(lines.as_bytes()))
-    }
-
-    fn flush(&self) -> Result<(), ExperimentError> {
-        self.write_events(|events| events.flush())
+        self.append(&lines)
     }
 
     fn save_artifact(
@@ -230,12 +224,11 @@ impl ExperimentSession for LocalExperimentSession {
         save_artifact(&self.root, name, artifact)
     }
 
-    /// Writes every event recorded, then the run's status: failed, with the writer's error, when
-    /// an event could not be written.
+    /// Writes the run's status: failed, with the writer's error, when an event could not be written.
     fn finish(&self, completion: ExperimentCompletion) -> Result<(), ExperimentError> {
         let events = mem::replace(&mut *self.events.lock().unwrap(), Events::Finished);
         let written = match events {
-            Events::Recording(mut file) => file.flush().map_err(|error| writer_failed(&error)),
+            Events::Recording(_) => Ok(()),
             Events::Failed(error) => Err(writer_failed(&error)),
             Events::Finished => return Err(already_finished()),
         };
@@ -309,8 +302,6 @@ mod tests {
             )
             .unwrap();
 
-        experiment.handle().flush();
-
         assert_eq!(
             read_lines(&run_dir(dir.path(), &experiment).join(EVENTS_FILE)),
             [
@@ -322,13 +313,11 @@ mod tests {
     }
 
     #[rstest]
-    fn flush_writes_the_events_recorded_before_it_returns(local_run: LocalRun) {
+    fn an_event_is_in_the_events_file_once_it_is_recorded(local_run: LocalRun) {
         local_run.run.log_summary(vec![MetricValue {
             name: "accuracy".to_string(),
             value: 0.95,
         }]);
-
-        local_run.run.handle().flush();
 
         assert_eq!(read_lines(&local_run.dir.join(EVENTS_FILE)).len(), 1);
     }
@@ -378,8 +367,7 @@ mod tests {
         .unwrap();
         session
             .record_event(Event::Args(json!({"epochs": 2})))
-            .unwrap();
-        session.flush().unwrap_err();
+            .unwrap_err();
         FailedWrite { session, root }
     }
 
