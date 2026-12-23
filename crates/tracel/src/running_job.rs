@@ -1,5 +1,7 @@
 //! Linking the experiments a job starts to the job.
 
+use std::collections::HashMap;
+
 use serde_json::Value;
 use tracel_experiment::Experiments;
 use tracel_runtime::JobScope;
@@ -18,12 +20,14 @@ pub fn linked(experiments: Experiments) -> Experiments {
     let Some(job) = JobScope::current() else {
         return experiments;
     };
-    let attributes = job.num().map(|num| (JOB_NUM_ATTRIBUTE, job_num(num)));
+    let attributes = job
+        .num()
+        .map(|num| (JOB_NUM_ATTRIBUTE.to_string(), job_num(num)));
     let experiments = match job.input() {
         Value::Null => experiments,
-        input => experiments.with_arguments(input.clone()),
+        input => experiments.arguments(input.clone()),
     };
-    experiments.with_attributes(attributes)
+    experiments.attributes(HashMap::from_iter(attributes))
 }
 
 /// The attribute value of the job number `num`: a number when it is one, its text otherwise.
@@ -36,7 +40,6 @@ fn job_num(num: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
     use rstest::{fixture, rstest};

@@ -2,11 +2,11 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
+use serde::Serialize;
 use serde_json::Value;
 
-use crate::error::ExperimentError;
+use crate::error::{ExperimentError, ExperimentErrorKind};
 use crate::integration::tracing::try_init_tracing_subscriber;
-use crate::log::entries;
 use crate::{ExperimentGlobalExt, ExperimentRun};
 
 /// A backend that records experiments: it creates the run of each experiment started.
@@ -36,9 +36,7 @@ pub trait ExperimentProvider: Send + Sync + 'static {
 /// }
 ///
 /// fn train_tracked(experiments: Experiments) -> Result<(), BoxError> {
-///     experiments
-///         .with_attribute("dataset", "mnist")
-///         .run("train", train)
+///     experiments.attribute("dataset", "mnist")?.run("train", train)
 /// }
 /// ```
 #[derive(Clone)]
@@ -58,19 +56,30 @@ impl Experiments {
         }
     }
 
-    /// Records the attribute `key` = `value` on each experiment started from the returned
-    /// experiments.
-    pub fn with_attribute(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.attributes.insert(key.into(), value.into());
-        self
+    /// Records `value`, as JSON, as the attribute `key` of each experiment started from the
+    /// returned experiments.
+    ///
+    /// Fails when `value` does not serialize.
+    pub fn attribute(
+        mut self,
+        key: impl Into<String>,
+        value: impl Serialize,
+    ) -> Result<Self, ExperimentError> {
+        let value = serde_json::to_value(value).map_err(|e| {
+            ExperimentError::with_source(
+                ExperimentErrorKind::Internal,
+                "Failed to serialize experiment attribute",
+                e,
+            )
+        })?;
+
+        self.attributes.insert(key.into(), value);
+        Ok(self)
     }
 
     /// Records `attributes` on each experiment started from the returned experiments.
-    pub fn with_attributes(
-        mut self,
-        attributes: impl IntoIterator<Item = (impl Into<String>, impl Into<Value>)>,
-    ) -> Self {
-        self.attributes.extend(entries(attributes));
+    pub fn attributes(mut self, attributes: HashMap<String, Value>) -> Self {
+        self.attributes.extend(attributes);
         self
     }
 
@@ -78,7 +87,7 @@ impl Experiments {
     /// each experiment started from the returned experiments, when it starts.
     ///
     /// [`ExperimentRun::log_args`] replaces them: the arguments logged last are the run's.
-    pub fn with_arguments(mut self, arguments: Value) -> Self {
+    pub fn arguments(mut self, arguments: Value) -> Self {
         self.arguments = Some(arguments);
         self
     }
@@ -141,7 +150,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::error::ExperimentErrorKind;
     use crate::session::{Event, ExperimentCompletion};
     use crate::test_support::{MockSession, create_run_with_id};
 
@@ -279,8 +287,9 @@ mod tests {
         let experiments = fixture
             .experiments
             .clone()
-            .with_attribute("kind", "example")
-            .with_attributes([("seed", 42)]);
+            .attribute("kind", "example")
+            .unwrap()
+            .attributes(HashMap::from([("seed".to_string(), json!(42))]));
 
         experiments.start("train").unwrap().finish().unwrap();
 
@@ -295,10 +304,7 @@ mod tests {
 
     #[rstest]
     fn only_experiments_given_arguments_record_them_when_a_run_starts(fixture: Fixture) {
-        let experiments = fixture
-            .experiments
-            .clone()
-            .with_arguments(json!({"epochs": 2}));
+        let experiments = fixture.experiments.clone().arguments(json!({"epochs": 2}));
 
         experiments.start("train").unwrap().finish().unwrap();
         let recorded = fixture.arguments();
@@ -315,10 +321,7 @@ mod tests {
 
     #[rstest]
     fn arguments_logged_on_a_run_are_recorded_after_those_it_started_with(fixture: Fixture) {
-        let experiments = fixture
-            .experiments
-            .clone()
-            .with_arguments(json!({"epochs": 2}));
+        let experiments = fixture.experiments.clone().arguments(json!({"epochs": 2}));
         let run = experiments.start("train").unwrap();
 
         run.log_args(&json!({"epochs": 2, "fold": 1})).unwrap();

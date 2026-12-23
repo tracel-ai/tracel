@@ -85,8 +85,8 @@
 //! to that job, even for runs started on other threads: each one started from them records the
 //! job's number and input. Experiments built another way, such as
 //! [`console::ProjectHandle::experiments`], are not linked unless the code links them, through
-//! [`Experiments::with_attribute`](experiment::Experiments::with_attribute) and
-//! [`with_arguments`](experiment::Experiments::with_arguments).
+//! [`Experiments::attribute`](experiment::Experiments::attribute) and
+//! [`arguments`](experiment::Experiments::arguments).
 //!
 //! [`version`](runtime::Jobs::version) gives the binary its `--version`, which prints the binary's
 //! name and that version; without it, the binary has no `--version`.

@@ -14,8 +14,8 @@
 //! to serialize, or an artifact that could not be encoded, stored, or loaded — never that the
 //! telemetry sink was unavailable. Use [`ExperimentRunHandle::is_active`] to branch on liveness.
 //!
-//! A metric is logged at a step with [`ExperimentRunHandle::log_metrics`], or without one with
-//! [`ExperimentRunHandle::log_scalars`]; [`training::TrainingLogger`] logs those of a training loop.
+//! A metric is logged at a step with [`ExperimentRun::log_metrics`], or without one with
+//! [`ExperimentRun::log_scalars`]; [`training::TrainingLogger`] logs those of a training loop.
 //!
 //! Optional capabilities are exposed through extension traits:
 //! - [`ExperimentGlobalExt`] for ambient thread-local experiment context.
@@ -32,7 +32,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::ops::Deref;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -76,7 +75,6 @@ pub use provider::{ExperimentProvider, Experiments};
 use crate::activity::AtomicActivityIdAllocator;
 use crate::error::{ExperimentError, ExperimentErrorKind};
 use crate::integration::tracing::registry::{TracingRegistration, TracingRegistry};
-use crate::log::entries;
 use crate::reader::ExperimentArtifactReader;
 use crate::session::{Event, ExperimentCompletion, ExperimentSession, MetricValue, MetricValues};
 
@@ -163,8 +161,8 @@ struct ExperimentMetadata {
 /// events, persist artifacts, and expose a cancellation token to child work. When that token is
 /// cancelled while the run is active, the run logs a warning that a stop was requested, once.
 ///
-/// It logs and saves through its [`ExperimentRunHandle`], which it derefs to. Use
-/// [`ExperimentRun::handle`] to share that access without transferring lifecycle ownership.
+/// Use [`ExperimentRun::handle`] when you need to share logging and artifact access without
+/// transferring lifecycle ownership.
 ///
 /// A run ends as completed only through [`Self::finish`]. One dropped before [`Self::finish`] or
 /// [`Self::fail`] ends as failed: with the panic's message while a panic unwinds it, and otherwise
@@ -193,8 +191,9 @@ pub struct ExperimentRunHandle {
     control: ExperimentRunControl,
     activity: Option<ActivityId>,
     context_cancel_token: CancelToken,
-    /// Attributes of every log emitted through this handle.
-    attributes: Arc<serde_json::Map<String, serde_json::Value>>,
+    /// Attributes inherited by every log emitted through this handle. Cloned handles share the
+    /// scope until [`ExperimentRunHandle::with_attr`]/[`ExperimentRunHandle::with_attrs`] extends it.
+    scope: Arc<serde_json::Map<String, serde_json::Value>>,
     /// Labels of every metric value logged through this handle.
     labels: Arc<BTreeMap<String, String>>,
 }
@@ -286,7 +285,7 @@ impl ExperimentRun {
             context_cancel_token: control.cancel_token(),
             control,
             activity: None,
-            attributes: Arc::new(serde_json::Map::new()),
+            scope: Arc::new(serde_json::Map::new()),
             labels: Arc::new(BTreeMap::new()),
         };
         let tracing_registration = TracingRegistry::global().register_handle(handle.clone());
@@ -305,7 +304,20 @@ impl ExperimentRun {
         panic_watch::watch(self.handle())
     }
 
-    /// Ask the run to stop: cancels its [`cancel_token`](ExperimentRunHandle::cancel_token).
+    /// Return a cancellation token that can be linked to child work.
+    ///
+    /// Cancelling the token does not finish the run: it broadcasts cancellation to linked tasks
+    /// and adapters, and the run logs, once, that a stop was requested.
+    pub fn cancel_token(&self) -> CancelToken {
+        self.inner.control.cancel_token()
+    }
+
+    /// Return whether the run has been asked to stop.
+    pub fn is_cancel_requested(&self) -> bool {
+        self.handle.is_cancel_requested()
+    }
+
+    /// Ask the run to stop: cancels its [`cancel_token`](Self::cancel_token).
     ///
     /// The run remains usable. It still ends as completed or failed, as [`Self::finish`],
     /// [`Self::fail`] or dropping it records.
@@ -331,10 +343,43 @@ impl ExperimentRun {
         self.complete(ExperimentCompletion::Failed(reason.into()))
     }
 
+    /// Borrow the identifier for the underlying run.
+    pub fn id(&self) -> &ExperimentId {
+        self.handle.id()
+    }
+
+    /// Return a handle whose logs inherit an additional attribute. See
+    /// [`ExperimentRunHandle::with_attr`].
+    #[must_use]
+    pub fn with_attr(
+        &self,
+        key: impl Into<String>,
+        value: impl Into<serde_json::Value>,
+    ) -> ExperimentRunHandle {
+        self.handle.with_attr(key, value)
+    }
+
+    /// Return a handle whose logs inherit several additional attributes. See
+    /// [`ExperimentRunHandle::with_attrs`].
+    #[must_use]
+    pub fn with_attrs(
+        &self,
+        attrs: impl IntoIterator<Item = (String, serde_json::Value)>,
+    ) -> ExperimentRunHandle {
+        self.handle.with_attrs(attrs)
+    }
+
+    /// Return a handle whose metrics carry an additional label. See
+    /// [`ExperimentRunHandle::with_label`].
+    #[must_use]
+    pub fn with_label(&self, key: impl Into<String>, value: impl ToString) -> ExperimentRunHandle {
+        self.handle.with_label(key, value)
+    }
+
     /// Log the serialized input arguments for the run, such as the configuration it trains with,
     /// which the console lists as the experiment's config.
     ///
-    /// A run started from [`Experiments`] given [`with_arguments`](Experiments::with_arguments) records them
+    /// A run started from [`Experiments`] given [`arguments`](Experiments::arguments) records them
     /// when it starts, so this is only needed to record different ones. The arguments logged last
     /// are the run's: logging them replaces those recorded before. Fails only if `args` cannot be
     /// serialized.
@@ -356,6 +401,98 @@ impl ExperimentRun {
         self.handle.emit(Event::Args(args));
     }
 
+    /// Log a `trace`-level message.
+    pub fn log_trace(&self, message: impl Into<String>) {
+        self.handle.log(LogRecord::trace(message));
+    }
+
+    /// Log a `debug`-level message.
+    pub fn log_debug(&self, message: impl Into<String>) {
+        self.handle.log(LogRecord::debug(message));
+    }
+
+    /// Log an `info`-level message.
+    pub fn log_info(&self, message: impl Into<String>) {
+        self.handle.log(LogRecord::info(message));
+    }
+
+    /// Log a `warn`-level message.
+    pub fn log_warn(&self, message: impl Into<String>) {
+        self.handle.log(LogRecord::warn(message));
+    }
+
+    /// Log an `error`-level message.
+    pub fn log_error(&self, message: impl Into<String>) {
+        self.handle.log(LogRecord::error(message));
+    }
+
+    /// Record a structured log entry.
+    pub fn log(&self, record: LogRecord) {
+        self.handle.log(record);
+    }
+
+    /// Log a named configuration object.
+    pub fn log_config<C: Serialize>(
+        &self,
+        name: impl Into<String>,
+        config: &C,
+    ) -> Result<(), ExperimentError> {
+        self.handle.log_config(name, config)
+    }
+
+    /// Say what the metric `name` is. See [`ExperimentRunHandle::define_metric`].
+    pub fn define_metric(&self, name: impl Into<String>, definition: MetricDefinition) {
+        self.handle.define_metric(name, definition);
+    }
+
+    /// Log the values of metrics at `step`. See [`ExperimentRunHandle::log_metrics`].
+    pub fn log_metrics(
+        &self,
+        step: u64,
+        values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
+    ) {
+        self.handle.log_metrics(step, values);
+    }
+
+    /// Log values that have no step. See [`ExperimentRunHandle::log_scalars`].
+    pub fn log_scalars(
+        &self,
+        values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
+    ) {
+        self.handle.log_scalars(values);
+    }
+
+    /// Encode and persist an artifact.
+    pub fn save_artifact<E: BundleEncode>(
+        &self,
+        name: impl AsRef<str>,
+        kind: ArtifactKind,
+        artifact: E,
+        settings: &E::Settings,
+    ) -> Result<(), ExperimentError> {
+        self.handle.save_artifact(name, kind, artifact, settings)
+    }
+
+    /// Load and decode an artifact from a compatible experiment identifier.
+    pub fn use_artifact<D: BundleDecode>(
+        &self,
+        experiment_id: impl Into<ExperimentId>,
+        name: impl AsRef<str>,
+        settings: &D::Settings,
+    ) -> Result<D, ExperimentError> {
+        self.handle.use_artifact(experiment_id, name, settings)
+    }
+
+    /// Create a child activity builder.
+    pub fn activity(&self, name: impl Into<String>) -> ActivityBuilder {
+        self.handle.activity(name)
+    }
+
+    /// Block, briefly and best effort, until everything recorded has left the process.
+    pub fn flush(&self) {
+        self.handle.flush();
+    }
+
     /// Clone a lightweight [`ExperimentRunHandle`] for async tasks, worker threads, or adapter
     /// objects that should not own run finalization.
     pub fn handle(&self) -> ExperimentRunHandle {
@@ -371,15 +508,6 @@ impl ExperimentRun {
     }
 }
 
-/// What a run records goes through its handle.
-impl Deref for ExperimentRun {
-    type Target = ExperimentRunHandle;
-
-    fn deref(&self) -> &Self::Target {
-        &self.handle
-    }
-}
-
 impl ExperimentRunHandle {
     /// Borrow the identifier of the run this handle points to.
     pub fn id(&self) -> &ExperimentId {
@@ -388,17 +516,15 @@ impl ExperimentRunHandle {
 
     /// Return a cancellation token that can be linked to child work.
     ///
-    /// Cancelling the token of a run does not finish it: it broadcasts cancellation to linked tasks
-    /// and adapters, and the run logs, once, that a stop was requested. The token of an activity
-    /// reaches only that activity and its children.
+    /// Cancelling the token does not finish the run; it only broadcasts cancellation to linked
+    /// tasks and adapters.
     pub fn cancel_token(&self) -> CancelToken {
         self.context_cancel_token.clone()
     }
 
-    /// Return whether cancellation has been requested.
+    /// Return whether the run, or the activity this handle belongs to, has been asked to stop.
     ///
-    /// This is a cooperative signal, inherited from the run or the parent activity. It does not
-    /// force how the run or the activity ends.
+    /// This is a cooperative signal. It does not force how the run or the activity ends.
     pub fn is_cancel_requested(&self) -> bool {
         self.context_cancel_token.is_cancelled()
     }
@@ -408,24 +534,22 @@ impl ExperimentRunHandle {
     /// The returned handle shares the run; only its inherited scope differs. Call-site attributes
     /// still take precedence over inherited ones.
     #[must_use]
-    pub fn with_attribute(
-        &self,
-        key: impl Into<String>,
-        value: impl Into<serde_json::Value>,
-    ) -> Self {
-        self.with_attributes([(key, value)])
+    pub fn with_attr(&self, key: impl Into<String>, value: impl Into<serde_json::Value>) -> Self {
+        let mut scope = (*self.scope).clone();
+        scope.insert(key.into(), value.into());
+        Self {
+            scope: Arc::new(scope),
+            ..self.clone()
+        }
     }
 
     /// Return a handle whose logs inherit several additional scope attributes.
     #[must_use]
-    pub fn with_attributes(
-        &self,
-        attributes: impl IntoIterator<Item = (impl Into<String>, impl Into<serde_json::Value>)>,
-    ) -> Self {
-        let mut extended = self.attributes.as_ref().clone();
-        extended.extend(entries(attributes));
+    pub fn with_attrs(&self, attrs: impl IntoIterator<Item = (String, serde_json::Value)>) -> Self {
+        let mut scope = (*self.scope).clone();
+        scope.extend(attrs);
         Self {
-            attributes: Arc::new(extended),
+            scope: Arc::new(scope),
             ..self.clone()
         }
     }
@@ -506,7 +630,9 @@ impl ExperimentRunHandle {
 
     /// Record a structured log entry.
     pub fn log(&self, mut record: LogRecord) {
-        record.inherit_attributes(&self.attributes);
+        if !self.scope.is_empty() {
+            record.inherit_attrs(&self.scope);
+        }
         self.emit(Event::Log {
             record,
             activity: self.activity,
@@ -864,7 +990,8 @@ mod tests {
     fn an_activity_keeps_the_attributes_of_the_handle_it_started_from(mock_run: MockRun) {
         let guard = mock_run
             .run
-            .with_attribute("pipeline", "cv")
+            .handle()
+            .with_attr("pipeline", "cv")
             .activity("fold")
             .start();
 
@@ -878,7 +1005,7 @@ mod tests {
 
     #[rstest]
     fn a_log_through_a_scoped_handle_inherits_its_attributes(mock_run: MockRun) {
-        let scoped = mock_run.run.with_attribute("phase", "train");
+        let scoped = mock_run.run.handle().with_attr("phase", "train");
 
         scoped.log_warn("slow step");
 
@@ -897,6 +1024,7 @@ mod tests {
     ) {
         let labelled = mock_run
             .run
+            .handle()
             .with_label("split", "valid")
             .with_label("set", "held-out");
 

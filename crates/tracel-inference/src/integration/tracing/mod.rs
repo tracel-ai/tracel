@@ -100,7 +100,7 @@ mod tests {
         let session = session(sink.clone());
 
         session
-            .with_attribute("model_version", "v3")
+            .with_attributes([("model_version", "v3")])
             .log_gauge("tokens_per_s", 12.5);
 
         let metrics = sink.metrics.lock().unwrap();

@@ -25,7 +25,7 @@ impl InferenceProvider for NoopInferenceProvider {
         let n = self.request_counter.fetch_add(1, Ordering::Relaxed);
         let session_id = format!("{name}/{n}");
         Ok(InferenceSession::new(session_id, Arc::new(NoopSink))
-            .with_attribute("inference_name", name))
+            .with_attributes([("inference_name", name.to_string())]))
     }
 }
 

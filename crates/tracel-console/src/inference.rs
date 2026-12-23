@@ -90,7 +90,8 @@ impl InferenceProvider for ConsoleInferenceProvider {
             tx: worker.sender(),
         });
 
-        Ok(InferenceSession::new(request_id, sink).with_attribute("inference_name", name))
+        Ok(InferenceSession::new(request_id, sink)
+            .with_attributes([("inference_name", name.to_string())]))
     }
 }
 
