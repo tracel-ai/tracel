@@ -7302,13 +7302,14 @@ dependencies = [
 
 [[package]]
 name = "tracel-client"
-version = "0.26.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "753372c23c0225b42eff2a6decbc94d017a4d34d2445b5dd773bde9be3e81ea5"
+version = "0.28.0"
+source = "git+https://github.com/tracel-ai/tracel-client?rev=bea454f5df78d9f781410e0529465812ab4ce5f7#bea454f5df78d9f781410e0529465812ab4ce5f7"
 dependencies = [
  "directories",
+ "flate2",
  "reqwest",
  "rustls",
+ "rustls-native-certs",
  "rustls-platform-verifier",
  "serde",
  "serde_json",
@@ -7318,6 +7319,7 @@ dependencies = [
  "tracing",
  "tungstenite",
  "uuid",
+ "webpki-roots 1.0.11",
 ]
 
 [[package]]

@@ -336,7 +336,9 @@ impl ArtifactUploader for ConsoleArtifactUploader {
 #[cfg(test)]
 mod tests {
     use rstest::{fixture, rstest};
-    use tracel_client::console::artifact::response::ArtifactSourceResponse;
+    use tracel_client::console::artifact::response::{
+        ArtifactManifestResponse, ArtifactSourceResponse,
+    };
 
     use super::*;
 
@@ -351,7 +353,7 @@ mod tests {
                 id: 1,
                 experiment_num: 1,
             },
-            manifest: Value::Null,
+            manifest: ArtifactManifestResponse { files: Vec::new() },
         }
     }
 

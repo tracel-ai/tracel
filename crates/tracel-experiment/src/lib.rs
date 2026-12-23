@@ -8,11 +8,14 @@
 //! Borrowed runs, handles, activities, and guards convert into scope-carrying handles through
 //! `Into<ExperimentRunHandle>`.
 //!
-//! Telemetry is fire-and-forget: logs, metrics, summaries, and activity progress return `()` and
+//! Telemetry is fire-and-forget: logs, metrics, scalars, and activity progress return `()` and
 //! are discarded when the run they target has finished or been dropped. A `Result` therefore means
 //! the caller's own data or the artifact store had a problem worth acting on — a value that failed
 //! to serialize, or an artifact that could not be encoded, stored, or loaded — never that the
 //! telemetry sink was unavailable. Use [`ExperimentRunHandle::is_active`] to branch on liveness.
+//!
+//! A metric is logged at a step with [`ExperimentRun::log_metrics`], or without one with
+//! [`ExperimentRun::log_scalars`]; [`training::TrainingRecorder`] records those of a training loop.
 //!
 //! Optional capabilities are exposed through extension traits:
 //! - [`ExperimentGlobalExt`] for ambient thread-local experiment context.
@@ -27,6 +30,7 @@
 //! the code returns, and [`Experiments::start`] starts one and returns its run. With the `local`
 //! feature, `local::LocalExperiments` records experiments on this machine.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,12 +46,14 @@ mod control;
 #[cfg(feature = "local")]
 pub mod local;
 mod log;
+mod metric;
 mod panic_watch;
 mod provider;
 pub mod reader;
 pub mod session;
 #[cfg(test)]
 mod test_support;
+pub mod training;
 
 pub mod error;
 pub mod integration;
@@ -62,12 +68,14 @@ pub use context::{
 };
 pub use control::ExperimentRunControl;
 pub use log::{LogLevel, LogRecord};
+pub use metric::{MetricDefinition, MetricGoal, MetricValue};
 pub use panic_watch::PanicWatch;
 pub use provider::{ExperimentProvider, Experiments};
 
 use crate::activity::AtomicActivityIdAllocator;
 use crate::error::{ExperimentError, ExperimentErrorKind};
 use crate::integration::tracing::registry::{TracingRegistration, TracingRegistry};
+use crate::metric::{is_stored_label, metric_values};
 use crate::reader::ExperimentArtifactReader;
 use crate::session::{Event, ExperimentCompletion, ExperimentSession};
 
@@ -143,28 +151,6 @@ pub enum ArtifactKind {
     Other,
 }
 
-/// Metric definition metadata logged during a run.
-#[derive(Debug, Clone)]
-pub struct MetricSpec {
-    /// Display name for the metric.
-    pub name: String,
-    /// Optional human-readable description.
-    pub description: Option<String>,
-    /// Optional unit associated with the metric value.
-    pub unit: Option<String>,
-    /// Whether higher values are considered better.
-    pub higher_is_better: bool,
-}
-
-/// Numeric metric value logged during a run.
-#[derive(Debug, Clone)]
-pub struct MetricValue {
-    /// Metric name.
-    pub name: String,
-    /// Metric value.
-    pub value: f64,
-}
-
 #[derive(Debug, Clone)]
 struct ExperimentMetadata {
     pub id: ExperimentId,
@@ -209,6 +195,8 @@ pub struct ExperimentRunHandle {
     /// Attributes inherited by every log emitted through this handle. Cloned handles share the
     /// scope until [`ExperimentRunHandle::with_attr`]/[`ExperimentRunHandle::with_attrs`] extends it.
     scope: Arc<serde_json::Map<String, serde_json::Value>>,
+    /// Labels of every metric value logged through this handle.
+    labels: Arc<BTreeMap<String, String>>,
 }
 
 /// Converting this borrow clones the run's scope-carrying handle, so telemetry emitted through the
@@ -299,6 +287,7 @@ impl ExperimentRun {
             control,
             activity: None,
             scope: Arc::new(serde_json::Map::new()),
+            labels: Arc::new(BTreeMap::new()),
         };
         let tracing_registration = TracingRegistry::global().register_handle(handle.clone());
 
@@ -418,35 +407,26 @@ impl ExperimentRun {
         self.handle.log_config(name, config)
     }
 
-    /// Log metric values for an epoch, split, and iteration.
-    pub fn log_metric(
+    /// Say what the metric `name` is. See [`ExperimentRunHandle::define_metric`].
+    pub fn define_metric(&self, name: impl Into<String>, definition: MetricDefinition) {
+        self.handle.define_metric(name, definition);
+    }
+
+    /// Log the values of metrics at `step`. See [`ExperimentRunHandle::log_metrics`].
+    pub fn log_metrics(
         &self,
-        epoch: usize,
-        split: impl Into<String>,
-        iteration: usize,
-        items: Vec<MetricValue>,
+        step: u64,
+        values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
     ) {
-        self.handle.log_metric(epoch, split, iteration, items);
+        self.handle.log_metrics(step, values);
     }
 
-    /// Log a metric definition.
-    pub fn log_metric_definition(&self, spec: MetricSpec) {
-        self.handle.log_metric_definition(spec);
-    }
-
-    /// Log aggregated metric values for an epoch and split.
-    pub fn log_epoch_summary(
+    /// Log values that have no step. See [`ExperimentRunHandle::log_scalars`].
+    pub fn log_scalars(
         &self,
-        epoch: usize,
-        split: impl Into<String>,
-        items: Vec<MetricValue>,
+        values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
     ) {
-        self.handle.log_epoch_summary(epoch, split, items);
-    }
-
-    /// Log scalar summary values without an epoch axis.
-    pub fn log_summary(&self, items: Vec<MetricValue>) {
-        self.handle.log_summary(items);
+        self.handle.log_scalars(values);
     }
 
     /// Encode and persist an artifact.
@@ -525,6 +505,40 @@ impl ExperimentRunHandle {
         scope.extend(attrs);
         Self {
             scope: Arc::new(scope),
+            ..self.clone()
+        }
+    }
+
+    /// Return a handle whose metrics carry the label `key` = `value`, besides those this handle
+    /// gives them.
+    ///
+    /// Labels tell apart the values of one metric, such as the loss of each split:
+    ///
+    /// ```no_run
+    /// # fn log(run: &tracel_experiment::ExperimentRun, step: u64, loss: f64) {
+    /// let valid = run.handle().with_label("split", "valid");
+    /// valid.log_metrics(step, [("loss", loss)]);
+    /// # }
+    /// ```
+    ///
+    /// A server stores no value under a label whose key is not 1 to 64 letters, digits, `_`, `.`
+    /// or `-`, or whose value is not 1 to 256 characters of one line. Such a label is logged as a
+    /// warning.
+    #[must_use]
+    pub fn with_label(&self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        let (key, value) = (key.into(), value.into());
+        if !is_stored_label(&key, &value) {
+            tracing::warn!(
+                key,
+                value,
+                "No server stores the metrics logged with this label"
+            );
+        }
+
+        let mut labels = self.labels.as_ref().clone();
+        labels.insert(key, value);
+        Self {
+            labels: Arc::new(labels),
             ..self.clone()
         }
     }
@@ -613,47 +627,52 @@ impl ExperimentRunHandle {
         Ok(())
     }
 
-    /// Log metric values for an epoch, split, and iteration.
-    pub fn log_metric(
+    /// Say what the metric `name` is: its unit, which direction is better, or that other metrics
+    /// can be charted against it.
+    ///
+    /// A metric can be logged without a definition, and defined before or after its values. A
+    /// later definition replaces the whole of the earlier one.
+    pub fn define_metric(&self, name: impl Into<String>, definition: MetricDefinition) {
+        self.emit(Event::MetricDefinition {
+            name: name.into(),
+            definition,
+        });
+    }
+
+    /// Log the values of metrics at `step`, a position the caller chooses, such as the count of
+    /// batches trained on.
+    ///
+    /// The name, the [labels](Self::with_label) and the activity of a value identify its series.
+    /// Series need not share their steps, and a value logged again at a step replaces the one
+    /// before.
+    ///
+    /// ```no_run
+    /// # fn log(run: &tracel_experiment::ExperimentRun, step: u64, loss: f64, rate: f64) {
+    /// run.log_metrics(step, [("loss", loss), ("learning_rate", rate)]);
+    /// # }
+    /// ```
+    pub fn log_metrics(
         &self,
-        epoch: usize,
-        split: impl Into<String>,
-        iteration: usize,
-        items: Vec<MetricValue>,
+        step: u64,
+        values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
     ) {
         self.emit(Event::Metrics {
-            epoch,
-            split: split.into(),
-            iteration,
-            items,
+            step,
+            labels: self.labels.as_ref().clone(),
+            values: metric_values(values),
             activity: self.activity,
         });
     }
 
-    /// Log a metric definition.
-    pub fn log_metric_definition(&self, spec: MetricSpec) {
-        self.emit(Event::MetricDefinition(spec));
-    }
-
-    /// Log aggregated metric values for an epoch and split.
-    pub fn log_epoch_summary(
+    /// Log values that have no step, such as a final score. The last value of a name, its
+    /// [labels](Self::with_label) and its activity is the one that stands.
+    pub fn log_scalars(
         &self,
-        epoch: usize,
-        split: impl Into<String>,
-        items: Vec<MetricValue>,
+        values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
     ) {
-        self.emit(Event::EpochSummary {
-            epoch,
-            split: split.into(),
-            items,
-            activity: self.activity,
-        });
-    }
-
-    /// Log scalar summary values without an epoch axis.
-    pub fn log_summary(&self, items: Vec<MetricValue>) {
-        self.emit(Event::Summary {
-            items,
+        self.emit(Event::Scalars {
+            labels: self.labels.as_ref().clone(),
+            values: metric_values(values),
             activity: self.activity,
         });
     }
@@ -857,7 +876,7 @@ mod tests {
     use serde_json::json;
 
     use crate::test_support::{
-        MockRun, MockSession, create_run, create_run_with_control, mock_run,
+        MockRun, MockSession, create_run, create_run_with_control, labels, mock_run, traced,
     };
 
     use super::*;
@@ -865,19 +884,11 @@ mod tests {
     const PANIC: &str = "kernel exploded mid-batch";
     const REASON: &str = "interrupted";
 
-    fn metrics() -> Vec<MetricValue> {
-        vec![MetricValue {
-            name: "mean_score".to_string(),
-            value: 0.8,
-        }]
-    }
-
     fn recorded_activity(event: &Event) -> Option<ActivityId> {
         match event {
             Event::Log { activity, .. }
             | Event::Metrics { activity, .. }
-            | Event::EpochSummary { activity, .. }
-            | Event::Summary { activity, .. } => *activity,
+            | Event::Scalars { activity, .. } => *activity,
             event => panic!("{event:?} is not telemetry"),
         }
     }
@@ -902,9 +913,8 @@ mod tests {
 
     #[rstest]
     #[case::log(|activity: &Activity| activity.log_info("in scope"))]
-    #[case::metric(|activity: &Activity| activity.log_metric(1, "train", 1, metrics()))]
-    #[case::epoch_summary(|activity: &Activity| activity.log_epoch_summary(1, "train", metrics()))]
-    #[case::summary(|activity: &Activity| activity.log_summary(metrics()))]
+    #[case::metrics(|activity: &Activity| activity.log_metrics(1, [("mean_score", 0.8)]))]
+    #[case::scalars(|activity: &Activity| activity.log_scalars([("mean_score", 0.8)]))]
     fn telemetry_through_an_activity_records_the_activity(
         mock_run: MockRun,
         #[case] emit: fn(&Activity),
@@ -954,6 +964,62 @@ mod tests {
             mock_run.session.logs()[0].attributes.get("phase"),
             Some(&json!("train"))
         );
+    }
+
+    #[rstest]
+    #[case::metrics(|handle: &ExperimentRunHandle| handle.log_metrics(1, [("loss", 0.4)]))]
+    #[case::scalars(|handle: &ExperimentRunHandle| handle.log_scalars([("loss", 0.4)]))]
+    fn values_carry_every_label_of_the_handle_they_are_logged_through(
+        mock_run: MockRun,
+        #[case] log: fn(&ExperimentRunHandle),
+    ) {
+        let labelled = mock_run
+            .run
+            .handle()
+            .with_label("split", "valid")
+            .with_label("set", "held-out");
+
+        log(&labelled);
+
+        assert_eq!(
+            mock_run.session.metric_labels(),
+            [labels([("split", "valid"), ("set", "held-out")])]
+        );
+    }
+
+    #[rstest]
+    fn a_label_does_not_reach_the_handle_it_was_added_to(mock_run: MockRun) {
+        let handle = mock_run.run.handle();
+        let _labelled = handle.with_label("split", "valid");
+
+        handle.log_metrics(1, [("loss", 0.4)]);
+
+        assert_eq!(mock_run.session.metric_labels(), [labels([])]);
+    }
+
+    #[rstest]
+    fn an_activity_keeps_the_labels_of_the_handle_it_started_from(mock_run: MockRun) {
+        let fold = mock_run
+            .run
+            .handle()
+            .with_label("fold", "2")
+            .activity("fold")
+            .start();
+
+        fold.log_metrics(1, [("loss", 0.4)]);
+
+        assert_eq!(mock_run.session.metric_labels(), [labels([("fold", "2")])]);
+    }
+
+    #[rstest]
+    fn a_label_no_server_stores_is_warned_about(mock_run: MockRun) {
+        traced(|| {
+            mock_run
+                .run
+                .in_scope(|| mock_run.run.handle().with_label("data set", "a"))
+        });
+
+        assert_eq!(mock_run.session.logs()[0].level, LogLevel::Warn);
     }
 
     #[rstest]

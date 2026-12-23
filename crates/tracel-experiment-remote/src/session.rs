@@ -2,20 +2,15 @@ use std::sync::Mutex;
 
 use tracel_experiment::error::{ExperimentError, ExperimentErrorKind};
 use tracel_experiment::session::{BundleFn, Event, ExperimentCompletion, ExperimentSession};
-use tracel_experiment::{
-    ActivityEvent, ActivityId, ActivityStatus, ArtifactKind, ExperimentRunControl, LogLevel,
-    LogRecord, MetricSpec, MetricValue,
-};
+use tracel_experiment::{ArtifactKind, ExperimentRunControl};
 
+use chrono::Utc;
 use crossbeam::channel::Sender;
 use tracel_artifact::bundle::FsBundle;
 use tracel_client::WebSocketClient;
-use tracel_client::websocket::{
-    ActivityEventRequest, ActivityMeterRequest, ActivityRequest, ActivityStatusRequest,
-    ExperimentCompletion as RemoteExperimentCompletion, ExperimentMessage, InputUsed, LogEntry,
-    LogEntryLevel, MetricLog,
-};
+use tracel_client::websocket::ExperimentMessage;
 
+use super::message::{completion_message, event_message};
 use super::socket::ExperimentSocket;
 use super::socket::{SocketCommand, ThreadError};
 
@@ -97,7 +92,7 @@ const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl ExperimentSession for RemoteExperimentSession {
     fn record_event(&self, event: Event) -> Result<(), ExperimentError> {
-        self.send(to_remote_message(event))
+        self.send(event_message(event, Utc::now()))
     }
 
     fn flush(&self) -> Result<(), ExperimentError> {
@@ -159,9 +154,9 @@ impl ExperimentSession for RemoteExperimentSession {
             )
         })?;
 
-        let send_result = active.sender.send(SocketCommand::Message(
-            ExperimentMessage::ExperimentComplete(to_remote_completion(completion)),
-        ));
+        let send_result = active
+            .sender
+            .send(SocketCommand::Message(completion_message(completion)));
         drop(active.sender);
 
         let join_result = active.socket.join();
@@ -184,143 +179,5 @@ impl ExperimentSession for RemoteExperimentSession {
                 "Experiment background thread panicked",
             )),
         }
-    }
-}
-
-fn to_remote_message(event: Event) -> ExperimentMessage {
-    match event {
-        Event::Args(value) => ExperimentMessage::Arguments(value),
-        Event::Config { name, value } => ExperimentMessage::Config { name, value },
-        Event::Log { record, activity } => {
-            ExperimentMessage::LogEntries(vec![to_log_entry(record, activity)])
-        }
-        Event::Metrics {
-            epoch,
-            split,
-            iteration,
-            items,
-            activity,
-        } => ExperimentMessage::MetricsLog {
-            epoch,
-            split,
-            iteration,
-            items: to_remote_metric_logs(items),
-            activity: to_remote_activity_id(activity),
-        },
-        Event::MetricDefinition(MetricSpec {
-            name,
-            description,
-            unit,
-            higher_is_better,
-        }) => ExperimentMessage::MetricDefinitionLog {
-            name,
-            description,
-            unit,
-            higher_is_better,
-        },
-        Event::EpochSummary {
-            epoch,
-            split,
-            items,
-            activity,
-        } => ExperimentMessage::EpochSummaryLog {
-            epoch,
-            split,
-            best_metric_values: to_remote_metric_logs(items),
-            activity: to_remote_activity_id(activity),
-        },
-        Event::Summary { items, activity } => ExperimentMessage::SummaryLog {
-            items: to_remote_metric_logs(items),
-            activity: to_remote_activity_id(activity),
-        },
-        Event::ArtifactUsed {
-            experiment_id: _,
-            reference,
-        } => ExperimentMessage::InputUsed(InputUsed::Artifact {
-            artifact_id: reference.id,
-        }),
-        Event::Activity(activity_event) => {
-            ExperimentMessage::Activity(to_remote_activity_event(activity_event))
-        }
-    }
-}
-
-fn to_log_entry(record: LogRecord, activity: Option<ActivityId>) -> LogEntry {
-    LogEntry {
-        timestamp: chrono::Utc::now().to_rfc3339(),
-        level: to_wire_log_level(record.level),
-        message: record.message,
-        metadata: record.attributes,
-        activity: to_remote_activity_id(activity),
-    }
-}
-
-fn to_remote_activity_id(activity: Option<ActivityId>) -> Option<u64> {
-    activity.map(ActivityId::as_u64)
-}
-
-fn to_wire_log_level(level: LogLevel) -> LogEntryLevel {
-    match level {
-        LogLevel::Trace => LogEntryLevel::Trace,
-        LogLevel::Debug => LogEntryLevel::Debug,
-        LogLevel::Info => LogEntryLevel::Info,
-        LogLevel::Warn => LogEntryLevel::Warn,
-        LogLevel::Error => LogEntryLevel::Error,
-    }
-}
-
-fn to_remote_metric_logs(items: Vec<MetricValue>) -> Vec<MetricLog> {
-    items
-        .into_iter()
-        .map(|item| MetricLog {
-            name: item.name,
-            value: item.value,
-        })
-        .collect()
-}
-
-fn to_remote_activity_event(event: ActivityEvent) -> ActivityEventRequest {
-    match event {
-        ActivityEvent::Started { activity: spec } => ActivityEventRequest::Started {
-            activity: ActivityRequest {
-                id: spec.id.as_u64(),
-                parent: spec.parent.map(|parent| parent.as_u64()),
-                name: spec.name,
-                cancellable: spec.cancellable,
-                meter: spec.meter.map(|meter| ActivityMeterRequest {
-                    unit: meter.unit,
-                    total: meter.total,
-                }),
-                attributes: spec.attributes,
-            },
-        },
-        ActivityEvent::Updated { id, current } => ActivityEventRequest::Updated {
-            id: id.as_u64(),
-            current,
-        },
-        ActivityEvent::Message { id, message } => ActivityEventRequest::Message {
-            id: id.as_u64(),
-            message,
-        },
-        ActivityEvent::Finished {
-            id,
-            status,
-            message,
-        } => ActivityEventRequest::Finished {
-            id: id.as_u64(),
-            status: match status {
-                ActivityStatus::Success => ActivityStatusRequest::Success,
-                ActivityStatus::Abandoned => ActivityStatusRequest::Abandoned,
-                ActivityStatus::Failed => ActivityStatusRequest::Failed,
-            },
-            message,
-        },
-    }
-}
-
-fn to_remote_completion(completion: ExperimentCompletion) -> RemoteExperimentCompletion {
-    match completion {
-        ExperimentCompletion::Success => RemoteExperimentCompletion::Success,
-        ExperimentCompletion::Failed(reason) => RemoteExperimentCompletion::Fail { reason },
     }
 }

@@ -3,6 +3,7 @@
 //! Websocket-backed [`ExperimentSession`](tracel_experiment::session::ExperimentSession) shared by
 //! every backend that speaks the Tracel remote experiment protocol.
 
+mod message;
 mod session;
 mod socket;
 

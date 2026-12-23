@@ -1,9 +1,10 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use tracel_artifact::bundle::FsBundle;
 
 use crate::{
-    ArtifactKind, ExperimentId, MetricSpec, MetricValue,
+    ArtifactKind, ExperimentId, MetricDefinition, MetricValue,
     activity::{ActivityEvent, ActivityId},
     error::ExperimentError,
     log::LogRecord,
@@ -21,22 +22,21 @@ pub enum Event {
         record: LogRecord,
         activity: Option<ActivityId>,
     },
+    MetricDefinition {
+        name: String,
+        definition: MetricDefinition,
+    },
+    /// Values of metrics at a step.
     Metrics {
-        epoch: usize,
-        split: String,
-        iteration: usize,
-        items: Vec<MetricValue>,
+        step: u64,
+        labels: BTreeMap<String, String>,
+        values: Vec<MetricValue>,
         activity: Option<ActivityId>,
     },
-    MetricDefinition(MetricSpec),
-    EpochSummary {
-        epoch: usize,
-        split: String,
-        items: Vec<MetricValue>,
-        activity: Option<ActivityId>,
-    },
-    Summary {
-        items: Vec<MetricValue>,
+    /// Values with no step, of which the last of a series stands.
+    Scalars {
+        labels: BTreeMap<String, String>,
+        values: Vec<MetricValue>,
         activity: Option<ActivityId>,
     },
     ArtifactUsed {
