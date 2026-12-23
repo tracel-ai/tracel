@@ -19,6 +19,7 @@ use crate::cancellation::CancelToken;
 use crate::context::CurrentExperimentGuard;
 use crate::control::ExperimentRunControl;
 use crate::error::ExperimentError;
+use crate::log::entries;
 use crate::session::Event;
 use crate::{ArtifactKind, ExperimentId, ExperimentRunHandle, LogRecord, MetricDefinition};
 
@@ -239,17 +240,21 @@ impl ActivityBuilder {
     }
 
     /// Add one attribute.
-    pub fn attr(mut self, key: impl Into<String>, value: impl Into<serde_json::Value>) -> Self {
+    pub fn with_attribute(
+        mut self,
+        key: impl Into<String>,
+        value: impl Into<serde_json::Value>,
+    ) -> Self {
         self.attributes.insert(key.into(), value.into());
         self
     }
 
-    /// Add pre-serialized attributes.
-    pub fn attrs(
+    /// Add several attributes.
+    pub fn with_attributes(
         mut self,
-        attributes: impl IntoIterator<Item = (String, serde_json::Value)>,
+        attributes: impl IntoIterator<Item = (impl Into<String>, impl Into<serde_json::Value>)>,
     ) -> Self {
-        self.attributes.extend(attributes);
+        self.attributes.extend(entries(attributes));
         self
     }
 
@@ -350,18 +355,25 @@ impl Activity {
 
     /// Return a reference whose logs inherit an additional attribute.
     #[must_use]
-    pub fn with_attr(&self, key: impl Into<String>, value: impl Into<serde_json::Value>) -> Self {
+    pub fn with_attribute(
+        &self,
+        key: impl Into<String>,
+        value: impl Into<serde_json::Value>,
+    ) -> Self {
         Self {
-            handle: self.handle.with_attr(key, value),
+            handle: self.handle.with_attribute(key, value),
             state: self.state.clone(),
         }
     }
 
     /// Return a reference whose logs inherit additional attributes.
     #[must_use]
-    pub fn with_attrs(&self, attrs: impl IntoIterator<Item = (String, serde_json::Value)>) -> Self {
+    pub fn with_attributes(
+        &self,
+        attributes: impl IntoIterator<Item = (impl Into<String>, impl Into<serde_json::Value>)>,
+    ) -> Self {
         Self {
-            handle: self.handle.with_attrs(attrs),
+            handle: self.handle.with_attributes(attributes),
             state: self.state.clone(),
         }
     }
@@ -693,7 +705,7 @@ mod tests {
             .run
             .activity("load")
             .meter(12, "items")
-            .attr("split", "train")
+            .with_attribute("split", "train")
             .start();
 
         let started = mock_run.session.started_activities().remove(0);

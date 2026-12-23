@@ -10,7 +10,7 @@ fn main() -> anyhow::Result<()> {
     let config = TrainingConfig::default();
 
     experiments
-        .attribute("kind", "example")?
+        .with_attribute("kind", "example")
         .run("toy-training", |run| {
             run.log_args(&config)?;
             training::train(run, config)

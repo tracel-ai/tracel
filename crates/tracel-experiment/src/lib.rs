@@ -75,6 +75,7 @@ pub use provider::{ExperimentProvider, Experiments};
 use crate::activity::AtomicActivityIdAllocator;
 use crate::error::{ExperimentError, ExperimentErrorKind};
 use crate::integration::tracing::registry::{TracingRegistration, TracingRegistry};
+use crate::log::entries;
 use crate::metric::{is_stored_label, metric_values};
 use crate::reader::ExperimentArtifactReader;
 use crate::session::{Event, ExperimentCompletion, ExperimentSession};
@@ -192,9 +193,8 @@ pub struct ExperimentRunHandle {
     control: ExperimentRunControl,
     activity: Option<ActivityId>,
     context_cancel_token: CancelToken,
-    /// Attributes inherited by every log emitted through this handle. Cloned handles share the
-    /// scope until [`ExperimentRunHandle::with_attr`]/[`ExperimentRunHandle::with_attrs`] extends it.
-    scope: Arc<serde_json::Map<String, serde_json::Value>>,
+    /// Attributes of every log emitted through this handle.
+    attributes: Arc<serde_json::Map<String, serde_json::Value>>,
     /// Labels of every metric value logged through this handle.
     labels: Arc<BTreeMap<String, String>>,
 }
@@ -286,7 +286,7 @@ impl ExperimentRun {
             context_cancel_token: control.cancel_token(),
             control,
             activity: None,
-            scope: Arc::new(serde_json::Map::new()),
+            attributes: Arc::new(serde_json::Map::new()),
             labels: Arc::new(BTreeMap::new()),
         };
         let tracing_registration = TracingRegistry::global().register_handle(handle.clone());
@@ -346,7 +346,7 @@ impl ExperimentRun {
     /// Log the serialized input arguments for the run, such as the configuration it trains with,
     /// which the console lists as the experiment's config.
     ///
-    /// A run started from [`Experiments`] given [`arguments`](Experiments::arguments) records them
+    /// A run started from [`Experiments`] given [`with_arguments`](Experiments::with_arguments) records them
     /// when it starts, so this is only needed to record different ones. The arguments logged last
     /// are the run's: logging them replaces those recorded before. Fails only if `args` cannot be
     /// serialized.
@@ -489,22 +489,24 @@ impl ExperimentRunHandle {
     /// The returned handle shares the run; only its inherited scope differs. Call-site attributes
     /// still take precedence over inherited ones.
     #[must_use]
-    pub fn with_attr(&self, key: impl Into<String>, value: impl Into<serde_json::Value>) -> Self {
-        let mut scope = (*self.scope).clone();
-        scope.insert(key.into(), value.into());
-        Self {
-            scope: Arc::new(scope),
-            ..self.clone()
-        }
+    pub fn with_attribute(
+        &self,
+        key: impl Into<String>,
+        value: impl Into<serde_json::Value>,
+    ) -> Self {
+        self.with_attributes([(key, value)])
     }
 
     /// Return a handle whose logs inherit several additional scope attributes.
     #[must_use]
-    pub fn with_attrs(&self, attrs: impl IntoIterator<Item = (String, serde_json::Value)>) -> Self {
-        let mut scope = (*self.scope).clone();
-        scope.extend(attrs);
+    pub fn with_attributes(
+        &self,
+        attributes: impl IntoIterator<Item = (impl Into<String>, impl Into<serde_json::Value>)>,
+    ) -> Self {
+        let mut extended = self.attributes.as_ref().clone();
+        extended.extend(entries(attributes));
         Self {
-            scope: Arc::new(scope),
+            attributes: Arc::new(extended),
             ..self.clone()
         }
     }
@@ -595,9 +597,7 @@ impl ExperimentRunHandle {
 
     /// Record a structured log entry.
     pub fn log(&self, mut record: LogRecord) {
-        if !self.scope.is_empty() {
-            record.inherit_attrs(&self.scope);
-        }
+        record.inherit_attributes(&self.attributes);
         self.emit(Event::Log {
             record,
             activity: self.activity,
@@ -942,7 +942,7 @@ mod tests {
         let guard = mock_run
             .run
             .handle()
-            .with_attr("pipeline", "cv")
+            .with_attribute("pipeline", "cv")
             .activity("fold")
             .start();
 
@@ -956,7 +956,7 @@ mod tests {
 
     #[rstest]
     fn a_log_through_a_scoped_handle_inherits_its_attributes(mock_run: MockRun) {
-        let scoped = mock_run.run.handle().with_attr("phase", "train");
+        let scoped = mock_run.run.handle().with_attribute("phase", "train");
 
         scoped.log_warn("slow step");
 

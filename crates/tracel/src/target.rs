@@ -137,7 +137,8 @@ impl Target {
     /// them: each experiment records the job's number, when its launcher gave one, as its
     /// `tracel.job_num` attribute and the job's input as its arguments. Experiments built another
     /// way, such as [`ProjectHandle::experiments`] or [`Experiments::new`], are not linked unless
-    /// the code links them through [`Experiments::attribute`] and [`Experiments::arguments`].
+    /// the code links them through [`Experiments::with_attribute`] and
+    /// [`Experiments::with_arguments`].
     pub fn experiments(&self) -> Result<Experiments, TargetError> {
         let experiments = match self {
             Target::Offline { dir } => Experiments::new(Arc::new(LocalExperiments::new(dir))),

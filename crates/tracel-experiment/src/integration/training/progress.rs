@@ -53,10 +53,12 @@ impl ExperimentTrainingProgressLogger {
             self.experiment.activity(name)
         };
 
-        let mut builder = builder.attr("activity_type", "epoch").attr("epoch", epoch);
+        let mut builder = builder
+            .with_attribute("activity_type", "epoch")
+            .with_attribute("epoch", epoch);
 
         if let Some(total_epochs) = self.total_epochs {
-            builder = builder.attr("total_epochs", total_epochs);
+            builder = builder.with_attribute("total_epochs", total_epochs);
         }
 
         self.epoch_guard = Some(builder.start());

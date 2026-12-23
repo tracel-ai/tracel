@@ -82,14 +82,18 @@ impl InferenceSession {
         self.sink.clone()
     }
 
+    /// Derive a child handle that adds one scoped attribute to every metric and log it records.
+    pub fn with_attribute(&self, key: impl Into<String>, value: impl Into<Value>) -> Self {
+        self.with_attributes([(key, value)])
+    }
+
     /// Derive a child handle that adds scoped attributes to every metric and log it records.
     ///
     /// Later keys override earlier ones, so attributes added here win over the base `request_id`.
-    pub fn with_attributes<K, V>(&self, attributes: impl IntoIterator<Item = (K, V)>) -> Self
-    where
-        K: Into<String>,
-        V: Into<Value>,
-    {
+    pub fn with_attributes(
+        &self,
+        attributes: impl IntoIterator<Item = (impl Into<String>, impl Into<Value>)>,
+    ) -> Self {
         let mut attrs = (*self.attrs).clone();
         for (key, value) in attributes {
             attrs.push((key.into(), value.into()));
@@ -218,9 +222,7 @@ struct SessionStatsObserver {
 
 impl InferenceOutputObserver for SessionStatsObserver {
     fn on_finish(&self, stats: &InferenceOutputStats) {
-        let session = self
-            .session
-            .with_attributes([("cancelled", stats.cancelled)]);
+        let session = self.session.with_attribute("cancelled", stats.cancelled);
         session.log_counter("inference_requests_total", 1);
         session.log_counter("inference_outputs_total", stats.outputs as u64);
         session.log_counter("inference_errors_total", stats.errors as u64);

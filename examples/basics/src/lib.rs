@@ -56,7 +56,7 @@ impl Inference for WordTokenizer {
             let words: Vec<&str> = prompt.text.split_whitespace().collect();
 
             session
-                .with_attributes([("prompt_len", prompt.text.len() as u64)])
+                .with_attribute("prompt_len", prompt.text.len() as u64)
                 .log_gauge("prompt_tokens", words.len() as f64);
             tracing::info!(tokens = words.len(), "tokenizing prompt");
 
@@ -136,7 +136,7 @@ pub mod training {
                 .activity(format!("epoch {epoch}"))
                 .meter(config.batches_per_epoch as u64, "batch")
                 .cancellable()
-                .attr("epoch", epoch)
+                .with_attribute("epoch", epoch)
                 .start();
 
             let mut loss_sum = 0.0;

@@ -2,6 +2,15 @@
 
 use serde_json::{Map, Value};
 
+/// `attributes` as the entries of a JSON object.
+pub(crate) fn entries(
+    attributes: impl IntoIterator<Item = (impl Into<String>, impl Into<Value>)>,
+) -> impl Iterator<Item = (String, Value)> {
+    attributes
+        .into_iter()
+        .map(|(key, value)| (key.into(), value.into()))
+}
+
 /// Severity level of a [`LogRecord`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
@@ -32,7 +41,9 @@ impl LogLevel {
 /// ```ignore
 /// use tracel_experiment::LogRecord;
 ///
-/// let record = LogRecord::warn("slow step").with("elapsed_ms", 900).with("split", "train");
+/// let record = LogRecord::warn("slow step")
+///     .with_attribute("elapsed_ms", 900)
+///     .with_attribute("split", "train");
 /// ```
 ///
 /// Attributes carry structured metadata independently from any activity attribution attached by
@@ -81,22 +92,25 @@ impl LogRecord {
 
     /// Attach a single attribute, returning the record for chaining.
     #[must_use]
-    pub fn with(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn with_attribute(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
         self.attributes.insert(key.into(), value.into());
         self
     }
 
     /// Attach several attributes, returning the record for chaining.
     #[must_use]
-    pub fn with_attrs(mut self, attrs: impl IntoIterator<Item = (String, Value)>) -> Self {
-        self.attributes.extend(attrs);
+    pub fn with_attributes(
+        mut self,
+        attributes: impl IntoIterator<Item = (impl Into<String>, impl Into<Value>)>,
+    ) -> Self {
+        self.attributes.extend(entries(attributes));
         self
     }
 
     /// Fill in scope attributes that the record does not already define.
     ///
     /// Existing attributes win, so call-site fields always take precedence over inherited scope.
-    pub(crate) fn inherit_attrs(&mut self, scope: &Map<String, Value>) {
+    pub(crate) fn inherit_attributes(&mut self, scope: &Map<String, Value>) {
         for (key, value) in scope {
             self.attributes
                 .entry(key.clone())
@@ -113,9 +127,9 @@ mod tests {
 
     #[test]
     fn an_attribute_of_the_record_wins_over_an_inherited_one() {
-        let mut record = LogRecord::warn("slow step").with("shard", 2);
+        let mut record = LogRecord::warn("slow step").with_attribute("shard", 2);
 
-        record.inherit_attrs(&Map::from_iter([("shard".to_string(), json!(1))]));
+        record.inherit_attributes(&Map::from_iter([("shard".to_string(), json!(1))]));
 
         assert_eq!(record.attributes.get("shard"), Some(&json!(2)));
     }
