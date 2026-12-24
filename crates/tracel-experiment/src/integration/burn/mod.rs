@@ -14,7 +14,7 @@
 //!
 //! ```no_run
 //! use tracel_experiment::ExperimentRun;
-//! use tracel_experiment::integration::training::ExperimentTrainingExt;
+//! use tracel_experiment::integration::burn::ExperimentTrainingExt;
 //!
 //! fn train(experiment: &ExperimentRun) {
 //!     let _metrics = experiment.metric_logger();

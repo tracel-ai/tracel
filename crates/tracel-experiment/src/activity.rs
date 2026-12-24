@@ -20,7 +20,7 @@ use crate::context::CurrentExperimentGuard;
 use crate::control::ExperimentRunControl;
 use crate::error::ExperimentError;
 use crate::session::Event;
-use crate::{ArtifactKind, ExperimentId, ExperimentRunHandle, LogRecord, MetricSpec, MetricValue};
+use crate::{ArtifactKind, ExperimentId, ExperimentRunHandle, LogRecord, MetricDefinition};
 
 /// Opaque non-zero identifier for an activity.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Hash)]
@@ -366,6 +366,16 @@ impl Activity {
         }
     }
 
+    /// Return a reference whose metrics carry an additional label. See
+    /// [`ExperimentRunHandle::with_label`].
+    #[must_use]
+    pub fn with_label(&self, key: impl Into<String>, value: impl ToString) -> Self {
+        Self {
+            handle: self.handle.with_label(key, value),
+            state: self.state.clone(),
+        }
+    }
+
     /// Log a `trace`-level message.
     pub fn log_trace(&self, message: impl Into<String>) {
         self.handle.log(LogRecord::trace(message));
@@ -405,35 +415,28 @@ impl Activity {
         self.handle.log_config(name, config)
     }
 
-    /// Log metric values for an epoch, split, and iteration.
-    pub fn log_metric(
+    /// Say what the metric `name` is. See [`ExperimentRunHandle::define_metric`].
+    pub fn define_metric(&self, name: impl Into<String>, definition: MetricDefinition) {
+        self.handle.define_metric(name, definition);
+    }
+
+    /// Log the values of metrics at `step`, as values of this activity. See
+    /// [`ExperimentRunHandle::log_metrics`].
+    pub fn log_metrics(
         &self,
-        epoch: usize,
-        split: impl Into<String>,
-        iteration: usize,
-        items: Vec<MetricValue>,
+        step: u64,
+        values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
     ) {
-        self.handle.log_metric(epoch, split, iteration, items);
+        self.handle.log_metrics(step, values);
     }
 
-    /// Log a metric definition.
-    pub fn log_metric_definition(&self, spec: MetricSpec) {
-        self.handle.log_metric_definition(spec);
-    }
-
-    /// Log aggregated metric values for an epoch and split.
-    pub fn log_epoch_summary(
+    /// Log values that have no step, as values of this activity. See
+    /// [`ExperimentRunHandle::log_scalars`].
+    pub fn log_scalars(
         &self,
-        epoch: usize,
-        split: impl Into<String>,
-        items: Vec<MetricValue>,
+        values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
     ) {
-        self.handle.log_epoch_summary(epoch, split, items);
-    }
-
-    /// Log scalar summary values without an epoch axis.
-    pub fn log_summary(&self, items: Vec<MetricValue>) {
-        self.handle.log_summary(items);
+        self.handle.log_scalars(values);
     }
 
     /// Encode and persist an artifact.
@@ -472,7 +475,7 @@ impl Activity {
     /// This is a cooperative signal inherited from the run or parent activity. It does not force
     /// the activity's terminal status.
     pub fn is_cancel_requested(&self) -> bool {
-        self.handle.cancel_token().is_cancelled()
+        self.handle.is_cancel_requested()
     }
 
     /// Return whether the underlying run is still accepting telemetry.
@@ -481,6 +484,11 @@ impl Activity {
     /// use this when you need to branch on liveness.
     pub fn is_active(&self) -> bool {
         self.handle.is_active()
+    }
+
+    /// Block, briefly and best effort, until everything recorded has left the process.
+    pub fn flush(&self) {
+        self.handle.flush();
     }
 
     /// Increase the current progress value by `delta` and emit the absolute result.

@@ -54,7 +54,7 @@ pub struct StationRunner {
 }
 
 impl StationRunner {
-    /// A runner for the station at `url`, the same base URL as `tracel::Target::Station`.
+    /// A runner for the station at `url`, its base URL.
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: url.into(),

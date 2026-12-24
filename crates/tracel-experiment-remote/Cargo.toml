@@ -20,3 +20,6 @@ tracing = { workspace = true }
 tracel-artifact = { workspace = true }
 tracel-client = { workspace = true }
 tracel-experiment = { workspace = true }
+
+[dev-dependencies]
+rstest = { workspace = true }

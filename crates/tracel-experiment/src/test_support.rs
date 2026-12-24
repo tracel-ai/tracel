@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use rstest::fixture;
@@ -49,6 +50,34 @@ impl MockSession {
                 Event::Log { record, .. } => Some(record.clone()),
                 _ => None,
             })
+            .collect()
+    }
+
+    pub fn metric_labels(&self) -> Vec<BTreeMap<String, String>> {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                Event::Metrics { values, .. } | Event::Scalars(values) => {
+                    Some(values.labels.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The step and the value of each point logged of `metric`, whatever its labels.
+    pub fn series(&self, metric: &str) -> Vec<(u64, f64)> {
+        let events = self.events.lock().unwrap();
+        let points = events.iter().filter_map(|event| match event {
+            Event::Metrics { step, values } => Some((*step, &values.values)),
+            _ => None,
+        });
+        points
+            .flat_map(|(step, values)| values.iter().map(move |value| (step, value)))
+            .filter(|(_, value)| value.name == metric)
+            .map(|(step, value)| (step, value.value))
             .collect()
     }
 
@@ -134,6 +163,12 @@ pub fn create_run_with_control(
         NoopExperimentDataReader,
         control,
     )
+}
+
+pub fn labels<const N: usize>(labels: [(&str, &str); N]) -> BTreeMap<String, String> {
+    labels
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .into()
 }
 
 pub struct MockRun {

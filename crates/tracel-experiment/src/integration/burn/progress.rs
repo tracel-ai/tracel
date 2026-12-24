@@ -4,7 +4,7 @@ use crate::{ActivityGuard, ExperimentRunHandle};
 
 /// Experiment-backed implementation of Burn's [`TrainingProgressLogger`] trait.
 ///
-/// Prefer [`crate::integration::training::ExperimentTrainingExt::training_progress_logger`] when
+/// Prefer [`crate::integration::burn::ExperimentTrainingExt::training_progress_logger`] when
 /// you already have an [`ExperimentRun`][crate::ExperimentRun] in scope.
 pub struct ExperimentTrainingProgressLogger {
     experiment: ExperimentRunHandle,
@@ -148,7 +148,7 @@ impl TrainingProgressLogger for ExperimentTrainingProgressLogger {
 
 /// Experiment-backed implementation of Burn's [`EvaluationProgressLogger`] trait.
 ///
-/// Prefer [`crate::integration::training::ExperimentTrainingExt::evaluation_progress_logger`] when
+/// Prefer [`crate::integration::burn::ExperimentTrainingExt::evaluation_progress_logger`] when
 /// you already have an [`ExperimentRun`][crate::ExperimentRun] in scope.
 pub struct ExperimentEvaluationProgressLogger {
     experiment: ExperimentRunHandle,
@@ -247,7 +247,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::integration::training::ExperimentTrainingExt;
+    use crate::integration::burn::ExperimentTrainingExt;
     use crate::test_support::{MockRun, MockSession, mock_run};
     use crate::{ActivityEvent, ActivitySpec, ActivityStatus};
 
