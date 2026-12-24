@@ -4,20 +4,27 @@ use burn::train::logger::MetricLogger;
 use burn::train::metric::store::{self, EpochSummary, MetricsUpdate};
 use burn::train::metric::{self, MetricAttributes, MetricId, NumericEntry};
 
-use crate::training::{Split, TrainingLogger};
 use crate::{ExperimentRunHandle, MetricDefinition, MetricGoal};
+
+const EPOCH: &str = "epoch";
 
 /// Experiment-backed implementation of Burn's [`MetricLogger`] trait.
 ///
-/// It logs through a [`TrainingLogger`] the values of each training batch, and those Burn computes
-/// over a whole epoch of the training and validation data. The values of single validation batches
-/// are not logged, and neither are those of a test: Burn's evaluator takes no metric logger.
+/// It logs the values of each training batch, and those Burn computes over a whole epoch of the
+/// training and validation data. The values of single validation batches are not logged, and
+/// neither are those of a test: Burn's evaluator takes no metric logger.
+///
+/// The step of a value is how many batches the model had trained on, and the metric `epoch` is an
+/// axis. The label `split` is `train` or `valid`, and the values of a whole epoch of training also
+/// have the label `aggregate`, set to `epoch`. A training loop that logs under the same names is
+/// charted and compared like a Burn one.
 ///
 /// Prefer [`crate::integration::burn::ExperimentTrainingExt::metric_logger`] when you already
 /// have an [`ExperimentRun`][crate::ExperimentRun] in scope.
 pub struct ExperimentMetricLogger {
     experiment: ExperimentRunHandle,
-    training: TrainingLogger,
+    step: u64,
+    epoch: Option<usize>,
     metric_names: HashMap<MetricId, String>,
     epoch_values: HashMap<(String, usize, store::Split), f64>,
 }
@@ -25,21 +32,35 @@ pub struct ExperimentMetricLogger {
 impl ExperimentMetricLogger {
     /// Create a metric logger backed by the provided experiment run.
     pub fn new(experiment: impl Into<ExperimentRunHandle>) -> Self {
-        let experiment = experiment.into();
         Self {
-            training: TrainingLogger::new(&experiment),
-            experiment,
+            experiment: experiment.into(),
+            step: 0,
+            epoch: None,
             metric_names: HashMap::new(),
             epoch_values: HashMap::new(),
+        }
+    }
+
+    fn advance(&mut self, epoch: usize) {
+        self.step += 1;
+        let previous = self.epoch.replace(epoch);
+        if previous.is_none() {
+            self.experiment
+                .define_metric(EPOCH, MetricDefinition::axis());
+        }
+        if previous != Some(epoch) {
+            self.experiment
+                .log_metrics(self.step, [(EPOCH, epoch as f64)]);
         }
     }
 }
 
 impl MetricLogger for ExperimentMetricLogger {
     fn log(&mut self, update: MetricsUpdate, epoch: usize, split: &store::Split) {
-        let logged_split = match split {
-            store::Split::Train => Split::Train,
-            store::Split::Valid => Split::Valid,
+        let is_training = *split == store::Split::Train;
+        let labelled = match split {
+            store::Split::Train => self.experiment.with_label("split", "train"),
+            store::Split::Valid => self.experiment.with_label("split", "valid"),
             store::Split::Test(_) => return,
         };
         let mut batch = Vec::new();
@@ -58,17 +79,24 @@ impl MetricLogger for ExperimentMetricLogger {
             values.push((name.clone(), entry.current()));
         }
 
-        self.training.start_epoch(epoch as u64);
-        if !batch.is_empty() && logged_split == Split::Train {
-            self.training.log_batch(batch);
+        if is_training && !batch.is_empty() {
+            self.advance(epoch);
+            labelled.log_metrics(self.step, batch);
         }
         if !whole.is_empty() {
+            if self.epoch != Some(epoch) {
+                self.advance(epoch);
+            }
             self.epoch_values.extend(
                 whole
                     .iter()
                     .map(|(name, value)| ((name.clone(), epoch, split.clone()), *value)),
             );
-            self.training.log_split(logged_split, whole);
+            let labelled = match is_training {
+                true => labelled.with_label("aggregate", EPOCH),
+                false => labelled,
+            };
+            labelled.log_metrics(self.step, whole);
         }
     }
 
@@ -117,6 +145,7 @@ impl MetricLogger for ExperimentMetricLogger {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     use burn::train::metric::store::NumericMetricUpdate;
@@ -125,7 +154,7 @@ mod tests {
 
     use super::*;
     use crate::session::Event;
-    use crate::test_support::{MockRun, mock_run};
+    use crate::test_support::{MockRun, labels, mock_run};
 
     const LOSS: &str = "Loss";
 
@@ -148,12 +177,14 @@ mod tests {
                 .log(MetricsUpdate::new(vec![], vec![update]), epoch, split);
         }
 
-        fn definitions(&self) -> Vec<MetricDefinition> {
+        fn definitions(&self) -> Vec<(String, MetricDefinition)> {
             let events = self.run.session.events.lock().unwrap();
             events
                 .iter()
                 .filter_map(|event| match event {
-                    Event::MetricDefinition { definition, .. } => Some(definition.clone()),
+                    Event::MetricDefinition { name, definition } => {
+                        Some((name.clone(), definition.clone()))
+                    }
                     _ => None,
                 })
                 .collect()
@@ -210,7 +241,10 @@ mod tests {
 
         assert_eq!(
             training.definitions(),
-            [MetricDefinition::new().with_unit("nats").with_goal(goal)]
+            [(
+                LOSS.to_string(),
+                MetricDefinition::new().with_unit("nats").with_goal(goal)
+            )]
         );
     }
 
@@ -245,11 +279,83 @@ mod tests {
     }
 
     #[rstest]
-    fn an_epoch_without_a_numeric_batch_keeps_its_values(mut training: BurnTraining) {
+    #[case::each_batch_is_a_step(LOSS, &[(1, 0.4), (2, 0.3), (3, 0.2)])]
+    #[case::an_epoch_is_a_point_at_its_first_batch(EPOCH, &[(1, 4.0), (3, 5.0)])]
+    fn steps_go_on_from_an_epoch_to_the_next(
+        mut training: BurnTraining,
+        #[case] metric: &str,
+        #[case] points: &[(u64, f64)],
+    ) {
+        training.log(4, &store::Split::Train, NumericEntry::Value(0.4));
+        training.log(4, &store::Split::Train, NumericEntry::Value(0.3));
+        training.log(5, &store::Split::Train, NumericEntry::Value(0.2));
+
+        assert_eq!(training.run.session.series(metric), points);
+    }
+
+    #[rstest]
+    #[case::the_values_of_the_epoch(LOSS, &[(1, 0.4), (2, 0.3)])]
+    #[case::the_epoch_itself(EPOCH, &[(1, 1.0), (2, 2.0)])]
+    fn epochs_without_a_numeric_batch_do_not_replace_each_other(
+        mut training: BurnTraining,
+        #[case] metric: &str,
+        #[case] points: &[(u64, f64)],
+    ) {
         training.log(1, &store::Split::Valid, NumericEntry::Final(0.4));
         training.log(2, &store::Split::Valid, NumericEntry::Final(0.3));
 
-        assert_eq!(training.run.session.series(LOSS), [(1, 0.4), (2, 0.3)]);
+        assert_eq!(training.run.session.series(metric), points);
+    }
+
+    #[rstest]
+    fn the_value_of_an_epoch_is_at_the_step_of_its_last_batch(mut training: BurnTraining) {
+        training.log(1, &store::Split::Train, NumericEntry::Value(0.4));
+        training.log(1, &store::Split::Train, NumericEntry::Value(0.3));
+
+        training.log(1, &store::Split::Valid, NumericEntry::Final(0.35));
+
+        assert_eq!(
+            training.run.session.series(LOSS),
+            [(1, 0.4), (2, 0.3), (2, 0.35)]
+        );
+    }
+
+    #[rstest]
+    fn other_metrics_can_be_charted_against_the_epoch(mut training: BurnTraining) {
+        training.log(1, &store::Split::Train, NumericEntry::Value(0.4));
+
+        assert!(
+            training
+                .definitions()
+                .contains(&(EPOCH.to_string(), MetricDefinition::axis()))
+        );
+    }
+
+    #[rstest]
+    #[case::a_training_batch(
+        store::Split::Train,
+        NumericEntry::Value(0.4),
+        labels([("split", "train")])
+    )]
+    #[case::an_epoch_of_training(
+        store::Split::Train,
+        NumericEntry::Final(0.4),
+        labels([("split", "train"), ("aggregate", "epoch")])
+    )]
+    #[case::an_epoch_of_validation(
+        store::Split::Valid,
+        NumericEntry::Final(0.4),
+        labels([("split", "valid")])
+    )]
+    fn a_value_says_what_it_was_computed_on(
+        mut training: BurnTraining,
+        #[case] split: store::Split,
+        #[case] entry: NumericEntry,
+        #[case] expected: BTreeMap<String, String>,
+    ) {
+        training.log(1, &split, entry);
+
+        assert_eq!(training.run.session.metric_labels().last(), Some(&expected));
     }
 
     #[rstest]

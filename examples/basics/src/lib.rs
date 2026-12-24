@@ -85,7 +85,6 @@ impl Inference for WordTokenizer {
 /// tracking, per-batch metrics, progress logs, and cancellation. Only the per-step math is fake.
 pub mod training {
     use serde::{Deserialize, Serialize};
-    use tracel::experiment::training::{Split, TrainingLogger};
     use tracel::experiment::{ExperimentRun, MetricDefinition, MetricGoal};
 
     type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -111,19 +110,22 @@ pub mod training {
         experiment.define_metric(
             "loss",
             MetricDefinition::new()
-                .with_description("training loss")
+                .with_description("loss of the toy model")
                 .with_goal(MetricGoal::Minimize),
         );
         experiment.define_metric(
             "accuracy",
             MetricDefinition::new()
-                .with_description("training accuracy")
+                .with_description("accuracy of the toy model")
                 .with_unit("ratio")
                 .with_goal(MetricGoal::Maximize),
         );
-        let mut training = TrainingLogger::new(experiment);
+        experiment.define_metric("epoch", MetricDefinition::axis());
+        let train = experiment.with_label("split", "train");
+        let valid = experiment.with_label("split", "valid");
 
         let total_steps = (config.epochs * config.batches_per_epoch) as f64;
+        let mut step = 0;
 
         let run = experiment
             .activity("training")
@@ -132,7 +134,6 @@ pub mod training {
             .start();
 
         for epoch in 1..=config.epochs {
-            training.start_epoch(epoch as u64);
             let epoch_activity = run
                 .activity(format!("epoch {epoch}"))
                 .meter(config.batches_per_epoch as u64, "batch")
@@ -140,6 +141,7 @@ pub mod training {
                 .attr("epoch", epoch)
                 .start();
 
+            experiment.log_metrics(step + 1, [("epoch", epoch as f64)]);
             let mut loss_sum = 0.0;
             let mut accuracy_sum = 0.0;
 
@@ -152,11 +154,12 @@ pub mod training {
 
                 std::thread::sleep(std::time::Duration::from_millis(200));
 
-                let step = ((epoch - 1) * config.batches_per_epoch + batch) as f64;
-                let loss = 1.2 / (1.0 + step * 0.3);
-                let accuracy = (0.5 + step / total_steps * 0.45).min(0.97);
+                step += 1;
+                let progress = step as f64 / total_steps;
+                let loss = 1.2 / (1.0 + step as f64 * 0.3);
+                let accuracy = (0.5 + progress * 0.45).min(0.97);
 
-                training.log_batch([("loss", loss), ("accuracy", accuracy)]);
+                train.log_metrics(step, [("loss", loss), ("accuracy", accuracy)]);
 
                 loss_sum += loss;
                 accuracy_sum += accuracy;
@@ -167,18 +170,16 @@ pub mod training {
                     "epoch {epoch}/{} · batch {batch}/{} · {:.0}% complete · loss={loss:.3}",
                     config.epochs,
                     config.batches_per_epoch,
-                    step / total_steps * 100.0,
+                    progress * 100.0,
                 );
             }
 
-            let mean_loss = loss_sum / config.batches_per_epoch as f64;
-            let mean_accuracy = accuracy_sum / config.batches_per_epoch as f64;
-            training.log_split(
-                Split::Train,
-                [("loss", mean_loss), ("accuracy", mean_accuracy)],
-            );
-            epoch_activity
-                .finish_with_message(format!("loss={mean_loss:.3} acc={mean_accuracy:.3}"));
+            let valid_loss = loss_sum / config.batches_per_epoch as f64 * 1.1;
+            let valid_accuracy = accuracy_sum / config.batches_per_epoch as f64 * 0.95;
+            valid.log_metrics(step, [("loss", valid_loss), ("accuracy", valid_accuracy)]);
+            epoch_activity.finish_with_message(format!(
+                "valid loss={valid_loss:.3} acc={valid_accuracy:.3}"
+            ));
             run.inc(1);
         }
 

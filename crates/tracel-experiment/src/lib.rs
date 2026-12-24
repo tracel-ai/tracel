@@ -15,7 +15,9 @@
 //! telemetry sink was unavailable. Use [`ExperimentRunHandle::is_active`] to branch on liveness.
 //!
 //! A metric is logged at a step with [`ExperimentRun::log_metrics`], or without one with
-//! [`ExperimentRun::log_scalars`]; [`training::TrainingLogger`] logs those of a training loop.
+//! [`ExperimentRun::log_scalars`]. Labels, given with [`ExperimentRun::with_label`], tell apart the
+//! values of one metric; `integration::burn::ExperimentMetricLogger` says which ones a Burn training
+//! has, for a loop of your own to be compared with it.
 //!
 //! Optional capabilities are exposed through extension traits:
 //! - [`ExperimentGlobalExt`] for ambient thread-local experiment context.
@@ -53,7 +55,6 @@ pub mod reader;
 pub mod session;
 #[cfg(test)]
 mod test_support;
-pub mod training;
 
 pub mod error;
 pub mod integration;
