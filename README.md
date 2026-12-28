@@ -29,14 +29,14 @@ Add Tracel to your `Cargo.toml`, with the `burn` feature for the Burn `train` in
 
 ```toml
 [dependencies]
-tracel = { version = "0.11.0", features = ["burn"] }
+tracel = { version = "0.13.0", features = ["burn"] }
 ```
 
 Optional features:
 
 - `burn`: Burn `train` integration (metric logging, checkpoints, progress, interruption).
-- `server`: the HTTP server front-end, `tracel::app::server::Server`.
-- `station` and `runner`: run against a Tracel Station and serve jobs to its queue.
+- `station`: run against a Tracel Station and serve jobs to its queue.
+- `schema`: command-line flags for a job, from its input's JSON Schema.
 
 ## Quick Start
 
@@ -212,7 +212,27 @@ let result = SupervisedTraining::new(artifact_dir, dataloader_train, dataloader_
 `.with_experiment(experiment).with_experiment_checkpoints(experiment)`. See
 [`examples/mnist/src/training.rs`](examples/mnist/src/training.rs) for the complete wiring.
 
-### 3. Run your training
+### 3. Log your own metrics
+
+Metrics need neither Burn nor a training. Log any number at a step you choose, and tell apart the
+values of one metric with labels:
+
+```rust
+use tracel::experiment::{MetricDefinition, MetricGoal};
+
+experiment.define_metric("loss", MetricDefinition::new().with_goal(MetricGoal::Minimize));
+
+let valid = experiment.with_metric_label("split", "valid");
+valid.log_metrics(step, [("loss", loss), ("accuracy", accuracy)]);
+
+// A value with no step, such as a final score.
+experiment.log_scalars([("test_accuracy", test_accuracy)]);
+```
+
+A definition is optional: it gives a metric its unit, its description and which direction is
+better. The [`train`](examples/basics/examples/train.rs) example logs a toy training this way.
+
+### 4. Run your training
 
 Once integrated, run your training by running your binary (`cargo run -- mnist`). It records metrics,
 checkpoints, and logs under `./runs`; run it with `TRACEL_TARGET=console`, after `tracel login`, to
