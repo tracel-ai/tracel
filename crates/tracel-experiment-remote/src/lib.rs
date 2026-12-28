@@ -9,6 +9,4 @@ mod queue;
 mod session;
 mod socket;
 
-pub use session::{
-    ArtifactUploadError, ArtifactUploader, BoxedArtifactUploader, RemoteExperimentSession,
-};
+pub use session::{ArtifactUploader, BoxedArtifactUploader, RemoteExperimentSession};

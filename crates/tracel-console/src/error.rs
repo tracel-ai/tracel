@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use tracel_client::error::ClientError;
+use tracel_client::error::{ApiErrorBody, ApiErrorCode, ClientError};
 
 /// Errors produced while configuring, authenticating with or calling the console.
 #[derive(Debug, thiserror::Error)]
@@ -59,6 +59,10 @@ pub enum ConsoleError {
     /// console's message names both namespaces.
     #[error("{0}")]
     ApiKeyOutsideItsNamespace(String),
+    /// The namespace's plan has reached one of its limits, such as its storage. The console's
+    /// message names the limit.
+    #[error("{0}")]
+    LimitReached(String),
     /// No such resource. The console answers the same way for resources that exist but are
     /// private, so the two cannot be told apart.
     #[error("the console has no such resource")]
@@ -94,6 +98,9 @@ impl ConsoleError {
 
 impl From<ClientError> for ConsoleError {
     fn from(error: ClientError) -> Self {
+        if client_error_is_not_found(&error) {
+            return Self::NotFound;
+        }
         match error {
             ClientError::Unauthenticated | ClientError::AppSessionEnded => Self::SessionExpired,
             ClientError::SessionStore(reason) => Self::SessionStore(reason),
@@ -101,11 +108,17 @@ impl From<ClientError> for ConsoleError {
             ClientError::ApiKeyOutsideItsNamespace(message) => {
                 Self::ApiKeyOutsideItsNamespace(message)
             }
-            ClientError::NotFound | ClientError::NotFoundWithCode(_) => Self::NotFound,
             ClientError::ApiError { status, .. } if status == reqwest::StatusCode::UNAUTHORIZED => {
                 Self::SessionExpired
             }
-            ClientError::ApiError { status, .. } if status_is_not_found(status) => Self::NotFound,
+            ClientError::ApiError {
+                body:
+                    ApiErrorBody {
+                        code: ApiErrorCode::LimitReached,
+                        message,
+                    },
+                ..
+            } => Self::LimitReached(message),
             ClientError::ApiError { status, body } => Self::Server {
                 status: status.as_u16(),
                 message: body.to_string(),
@@ -122,15 +135,15 @@ impl From<ClientError> for ConsoleError {
 }
 
 pub fn client_error_is_not_found(error: &ClientError) -> bool {
-    error.is_not_found()
-        || matches!(
-            error,
-            ClientError::ApiError { status, .. } if status_is_not_found(*status)
-        )
-}
-
-fn status_is_not_found(status: reqwest::StatusCode) -> bool {
-    status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::NOT_FOUND
+    match error {
+        ClientError::ApiError { status, body } => {
+            matches!(
+                *status,
+                reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::NOT_FOUND
+            ) && !matches!(body.code, ApiErrorCode::LimitReached)
+        }
+        error => error.is_not_found(),
+    }
 }
 
 #[cfg(test)]
@@ -145,6 +158,22 @@ mod tests {
         let error = ConsoleError::from(ClientError::ApiKeyOutsideItsNamespace(message.to_string()));
 
         assert!(matches!(&error, ConsoleError::ApiKeyOutsideItsNamespace(_)));
+        assert_eq!(error.to_string(), message);
+    }
+
+    #[test]
+    fn a_reached_limit_reads_as_the_console_message_and_not_as_a_missing_resource() {
+        let message = "Limit reached: CLOUD_STORAGE_LIMIT_REACHED";
+
+        let error = ConsoleError::from(ClientError::ApiError {
+            status: reqwest::StatusCode::FORBIDDEN,
+            body: ApiErrorBody {
+                code: ApiErrorCode::LimitReached,
+                message: message.to_string(),
+            },
+        });
+
+        assert!(matches!(&error, ConsoleError::LimitReached(_)));
         assert_eq!(error.to_string(), message);
     }
 }

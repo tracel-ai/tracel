@@ -13,17 +13,6 @@ use crate::message::{completion_message, event_message};
 use crate::queue::MessageQueue;
 use crate::socket::{ExperimentSocket, Retry};
 
-/// An artifact that could not be handed to the backend.
-#[derive(Debug, thiserror::Error)]
-#[error("Failed to upload artifact: {message}")]
-pub struct ArtifactUploadError {
-    /// What went wrong.
-    pub message: String,
-    /// The backend's own error, when it reported one.
-    #[source]
-    pub source: Option<Box<dyn std::error::Error + Send + Sync>>,
-}
-
 /// Sends a run's artifacts wherever the backend keeps them.
 pub trait ArtifactUploader {
     /// Uploads one bundle under `name`.
@@ -32,7 +21,7 @@ pub trait ArtifactUploader {
         name: &str,
         kind: ArtifactKind,
         bundle: &FsBundle,
-    ) -> Result<(), ArtifactUploadError>;
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
 }
 
 /// An [`ArtifactUploader`] a session can own.
@@ -138,7 +127,7 @@ impl ExperimentSession for RemoteExperimentSession {
             .map_err(|err| {
                 ExperimentError::with_source(
                     ExperimentErrorKind::Artifact,
-                    "Failed to upload experiment artifact",
+                    format!("Failed to upload artifact '{name}'"),
                     err,
                 )
             })

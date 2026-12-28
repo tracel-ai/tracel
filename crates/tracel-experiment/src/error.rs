@@ -18,7 +18,7 @@ pub enum ExperimentErrorKind {
 
 /// Error returned by experiment operations.
 #[derive(Debug, thiserror::Error)]
-#[error("{message}")]
+#[error("{message}{}", .source.as_ref().map(|cause| format!(": {cause}")).unwrap_or_default())]
 pub struct ExperimentError {
     /// High-level category for the failure.
     pub kind: ExperimentErrorKind,
@@ -49,5 +49,24 @@ impl ExperimentError {
             message: message.into(),
             source: Some(source.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_with_a_source_says_the_cause_after_its_message() {
+        let error = ExperimentError::with_source(
+            ExperimentErrorKind::Artifact,
+            "Failed to upload artifact 'model'",
+            "storage limit reached",
+        );
+
+        assert_eq!(
+            error.to_string(),
+            "Failed to upload artifact 'model': storage limit reached"
+        );
     }
 }
