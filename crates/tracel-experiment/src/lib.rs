@@ -15,7 +15,7 @@
 //! telemetry sink was unavailable. Use [`ExperimentRunHandle::is_active`] to branch on liveness.
 //!
 //! A metric is logged at a step with [`ExperimentRun::log_metrics`], or without one with
-//! [`ExperimentRun::log_scalars`]. Labels, given with [`ExperimentRun::with_label`], tell apart the
+//! [`ExperimentRun::log_scalars`]. Labels, given with [`ExperimentRun::with_metric_label`], tell apart the
 //! values of one metric; `integration::burn::ExperimentMetricLogger` says which ones a Burn training
 //! has, for a loop of your own to be compared with it.
 //!
@@ -371,10 +371,14 @@ impl ExperimentRun {
     }
 
     /// Return a handle whose metrics carry an additional label. See
-    /// [`ExperimentRunHandle::with_label`].
+    /// [`ExperimentRunHandle::with_metric_label`].
     #[must_use]
-    pub fn with_label(&self, key: impl Into<String>, value: impl ToString) -> ExperimentRunHandle {
-        self.handle.with_label(key, value)
+    pub fn with_metric_label(
+        &self,
+        key: impl Into<String>,
+        value: impl ToString,
+    ) -> ExperimentRunHandle {
+        self.handle.with_metric_label(key, value)
     }
 
     /// Log the serialized input arguments for the run, such as the configuration it trains with,
@@ -562,7 +566,7 @@ impl ExperimentRunHandle {
     ///
     /// ```no_run
     /// # fn log(run: &tracel_experiment::ExperimentRun, step: u64, loss: f64) {
-    /// let valid = run.with_label("split", "valid");
+    /// let valid = run.with_metric_label("split", "valid");
     /// valid.log_metrics(step, [("loss", loss)]);
     /// # }
     /// ```
@@ -570,7 +574,7 @@ impl ExperimentRunHandle {
     /// A server stores no value under a label whose key is not 1 to 64 letters, digits, `_`, `.`
     /// or `-`, or whose value is not 1 to 256 characters of one line.
     #[must_use]
-    pub fn with_label(&self, key: impl Into<String>, value: impl ToString) -> Self {
+    pub fn with_metric_label(&self, key: impl Into<String>, value: impl ToString) -> Self {
         let mut labels = self.labels.as_ref().clone();
         labels.insert(key.into(), value.to_string());
         Self {
@@ -678,7 +682,7 @@ impl ExperimentRunHandle {
     /// Log the values of metrics at `step`, a position the caller chooses, such as the count of
     /// batches trained on.
     ///
-    /// The name, the [labels](Self::with_label) and the activity of a value identify its series.
+    /// The name, the [labels](Self::with_metric_label) and the activity of a value identify its series.
     /// Series need not share their steps, and a value logged again at a step replaces the one
     /// before.
     ///
@@ -702,7 +706,7 @@ impl ExperimentRunHandle {
     }
 
     /// Log values that have no step, such as a final score. The last value of a name, its
-    /// [labels](Self::with_label) and its activity is the one that stands.
+    /// [labels](Self::with_metric_label) and its activity is the one that stands.
     pub fn log_scalars(
         &self,
         values: impl IntoIterator<Item = (impl Into<String>, impl Into<f64>)>,
@@ -1026,8 +1030,8 @@ mod tests {
         let labelled = mock_run
             .run
             .handle()
-            .with_label("split", "valid")
-            .with_label("set", "held-out");
+            .with_metric_label("split", "valid")
+            .with_metric_label("set", "held-out");
 
         log(&labelled);
 
@@ -1040,7 +1044,7 @@ mod tests {
     #[rstest]
     fn a_label_does_not_reach_the_handle_it_was_added_to(mock_run: MockRun) {
         let handle = mock_run.run.handle();
-        let _labelled = handle.with_label("split", "valid");
+        let _labelled = handle.with_metric_label("split", "valid");
 
         handle.log_metrics(1, [("loss", 0.4)]);
 
@@ -1049,7 +1053,11 @@ mod tests {
 
     #[rstest]
     fn an_activity_keeps_the_labels_of_the_handle_it_started_from(mock_run: MockRun) {
-        let fold = mock_run.run.with_label("fold", 2).activity("fold").start();
+        let fold = mock_run
+            .run
+            .with_metric_label("fold", 2)
+            .activity("fold")
+            .start();
 
         fold.log_metrics(1, [("loss", 0.4)]);
 

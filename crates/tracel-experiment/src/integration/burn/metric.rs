@@ -59,8 +59,8 @@ impl MetricLogger for ExperimentMetricLogger {
     fn log(&mut self, update: MetricsUpdate, epoch: usize, split: &store::Split) {
         let is_training = *split == store::Split::Train;
         let labelled = match split {
-            store::Split::Train => self.experiment.with_label("split", "train"),
-            store::Split::Valid => self.experiment.with_label("split", "valid"),
+            store::Split::Train => self.experiment.with_metric_label("split", "train"),
+            store::Split::Valid => self.experiment.with_metric_label("split", "valid"),
             store::Split::Test(_) => return,
         };
         let mut batch = Vec::new();
@@ -93,7 +93,7 @@ impl MetricLogger for ExperimentMetricLogger {
                     .map(|(name, value)| ((name.clone(), epoch, split.clone()), *value)),
             );
             let labelled = match is_training {
-                true => labelled.with_label("aggregate", EPOCH),
+                true => labelled.with_metric_label("aggregate", EPOCH),
                 false => labelled,
             };
             labelled.log_metrics(self.step, whole);

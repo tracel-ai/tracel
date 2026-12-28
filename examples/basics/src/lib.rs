@@ -121,8 +121,8 @@ pub mod training {
                 .with_goal(MetricGoal::Maximize),
         );
         experiment.define_metric("epoch", MetricDefinition::axis());
-        let train = experiment.with_label("split", "train");
-        let valid = experiment.with_label("split", "valid");
+        let train = experiment.with_metric_label("split", "train");
+        let valid = experiment.with_metric_label("split", "valid");
 
         let total_steps = (config.epochs * config.batches_per_epoch) as f64;
         let mut step = 0;
