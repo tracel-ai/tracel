@@ -14,13 +14,14 @@ use std::mem;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use chrono::Utc;
 use serde_json::Value;
 
 use crate::error::{ExperimentError, ExperimentErrorKind};
 use crate::session::{BundleFn, Event, ExperimentCompletion, ExperimentSession};
 use crate::{ArtifactKind, CancelToken, ExperimentProvider, ExperimentRun};
 use artifacts::{LocalExperimentReader, save_artifact};
-use events::{EVENTS_FILE, Line, lines, to_jsonl};
+use events::{EVENTS_FILE, Line, line, to_jsonl};
 use runs::{child_dir, create_local_run_dir, create_runs_dir};
 use status::{STATUS_FILE, Status};
 
@@ -61,18 +62,17 @@ use status::{STATUS_FILE, Status};
 /// | `arguments` | `value`, the run's input, which the console lists as the experiment's `config`; the last one is the run's |
 /// | `config` | `name`, `value` |
 /// | `log` | `timestamp`, `level`, `message`, `metadata`, `activity` |
-/// | `metric` | `name`, `epoch`, `iteration`, `value`, `group`, `activity` |
-/// | `metric_definition` | `name`, `description`, `unit`, `higher_is_better` |
-/// | `epoch_summary` | `name`, `epoch`, `group`, `value`, `activity` |
-/// | `summary` | `name`, `value`, `activity` |
+/// | `metric_definition` | `name`, `description`, `unit`, `goal`: `minimize`, `maximize` or `null`, `axis` |
+/// | `metrics` | `step`, `time_ms`, `labels`, `activity`, `values`: a list of `name` and `value` |
+/// | `scalars` | `time_ms`, `labels`, `activity`, `values` |
 /// | `input_used` | `experiment`, `name`, `artifact_id` |
-/// | `activity_started` | `activity`: `id`, `parent`, `name`, `cancellable`, `meter`, `attributes` |
-/// | `activity_updated` | `id`, `current` |
-/// | `activity_message` | `id`, `message` |
-/// | `activity_finished` | `id`, `status`, `message` |
+/// | `activity_started` | `timestamp`, `activity`: `id`, `parent`, `name`, `cancellable`, `meter`, `attributes` |
+/// | `activity_updated` | `timestamp`, `id`, `current` |
+/// | `activity_message` | `timestamp`, `id`, `message` |
+/// | `activity_finished` | `timestamp`, `id`, `status`, `message` |
 ///
-/// `activity` is the ID of the activity an event was recorded in, or `null`. A metric logged with
-/// several values is one `metric` line per value.
+/// `activity` is the ID of the activity an event was recorded in, or `null`. `time_ms` is in Unix
+/// milliseconds. A metric value that is not a finite number is the text `nan`, `+inf` or `-inf`.
 ///
 /// ```
 /// use std::sync::Arc;
@@ -205,14 +205,14 @@ impl ExperimentSession for LocalExperimentSession {
     /// Writes `event` to the run's events file before returning, so a run that is killed keeps
     /// every event it recorded.
     fn record_event(&self, event: Event) -> Result<(), ExperimentError> {
-        let lines = to_jsonl(lines(event)).map_err(|err| {
+        let line = to_jsonl([line(event, Utc::now())]).map_err(|err| {
             ExperimentError::with_source(
                 ExperimentErrorKind::Internal,
                 "Failed to serialize local experiment event",
                 err,
             )
         })?;
-        self.append(&lines)
+        self.append(&line)
     }
 
     fn save_artifact(
@@ -272,7 +272,6 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::MetricValue;
     use status::StatusKind;
     use test_support::{EXPERIMENT, LocalRun, local_run, read_json, read_lines, run_dir};
 
@@ -314,10 +313,7 @@ mod tests {
 
     #[rstest]
     fn an_event_is_in_the_events_file_once_it_is_recorded(local_run: LocalRun) {
-        local_run.run.log_summary(vec![MetricValue {
-            name: "accuracy".to_string(),
-            value: 0.95,
-        }]);
+        local_run.run.log_scalars([("accuracy", 0.95)]);
 
         assert_eq!(read_lines(&local_run.dir.join(EVENTS_FILE)).len(), 1);
     }

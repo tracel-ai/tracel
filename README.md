@@ -188,7 +188,7 @@ To track a Burn training run, enable the `burn` feature of `tracel` and wire the
 
 ```rust
 use burn::train::{Learner, SupervisedTraining, metric::{AccuracyMetric, LossMetric}};
-use tracel::experiment::integration::training::ExperimentTrainingExt;
+use tracel::experiment::integration::burn::ExperimentTrainingExt;
 
 let (model_checkpointer, optimizer_checkpointer, scheduler_checkpointer) =
     experiment.checkpointers();

@@ -5,9 +5,10 @@ use std::sync::Arc;
 use tracel_client::console::Client;
 use tracel_client::console::dataset::request::{
     AddDatasetVersionUploadItemsRequest, CompleteDatasetVersionUploadRequest, CreateDatasetRequest,
-    DatasetVersionUploadItemRequest, QueryDatasetVersionsRequest, QueryDatasetsRequest,
+    DatasetVersionUploadItemRequest,
 };
 use tracel_client::console::dataset::response::{DatasetResponse, DatasetVersionResponse};
+use tracel_client::console::{PageRequest, PageResponse};
 use tracel_datasets::{
     Dataset, DatasetOps, DatasetVersion, DatasetsError, Item, NewItem, Publication, VersionId,
     VersionSpec,
@@ -37,16 +38,7 @@ impl ConsoleDatasetOps {
     fn versions(&self, dataset: &str) -> Result<Vec<DatasetVersion>, DatasetsError> {
         collect_pages(|page| {
             self.client()?
-                .query_dataset_versions(
-                    &self.scope.owner,
-                    &self.scope.project,
-                    dataset,
-                    QueryDatasetVersionsRequest {
-                        page: Some(page),
-                        per_page: Some(PAGE_SIZE),
-                    },
-                )
-                .map(|response| (response.items, response.total_count))
+                .query_dataset_versions(&self.scope.owner, &self.scope.project, dataset, page)
                 .map_err(|error| map_dataset_error(error, dataset))
         })
         .map(|versions| {
@@ -62,15 +54,7 @@ impl DatasetOps for ConsoleDatasetOps {
     fn list_datasets(&self) -> Result<Vec<Dataset>, DatasetsError> {
         collect_pages(|page| {
             self.client()?
-                .query_datasets(
-                    &self.scope.owner,
-                    &self.scope.project,
-                    QueryDatasetsRequest {
-                        page: Some(page),
-                        per_page: Some(PAGE_SIZE),
-                    },
-                )
-                .map(|response| (response.items, response.total_count))
+                .query_datasets(&self.scope.owner, &self.scope.project, page)
                 .map_err(console_failure)
         })
         .map(|datasets| datasets.into_iter().map(dataset_from_wire).collect())
@@ -368,17 +352,21 @@ fn ordered_items(indexes: &[u64], items: &HashMap<u64, Item>) -> Option<Vec<Item
 
 /// Reads every page of one console query.
 fn collect_pages<T>(
-    mut fetch: impl FnMut(u32) -> Result<(Vec<T>, u64), DatasetsError>,
+    mut fetch: impl FnMut(PageRequest) -> Result<PageResponse<T>, DatasetsError>,
 ) -> Result<Vec<T>, DatasetsError> {
     let mut all = Vec::new();
     let mut page = 0;
 
     loop {
-        let (items, total) = fetch(page)?;
+        let PageResponse { items, total } = fetch(PageRequest {
+            page,
+            limit: PAGE_SIZE,
+        })?;
         let count = items.len();
         all.extend(items);
 
-        if all.len() as u64 >= total || count < PAGE_SIZE as usize || page == u32::MAX {
+        let complete = total.is_some_and(|total| all.len() as u64 >= total);
+        if complete || count < PAGE_SIZE as usize || page == u32::MAX {
             return Ok(all);
         }
 
@@ -538,15 +526,17 @@ mod tests {
     }
 
     #[rstest]
-    #[case::one_more_than_a_page(u64::from(PAGE_SIZE) + 1, u64::from(PAGE_SIZE) + 1)]
-    #[case::fewer_than_the_total_says(u64::from(PAGE_SIZE) + 1, 10 * u64::from(PAGE_SIZE))]
-    fn a_query_reads_every_item_across_its_pages(#[case] count: u64, #[case] total: u64) {
+    #[case::one_more_than_a_page(u64::from(PAGE_SIZE) + 1, Some(u64::from(PAGE_SIZE) + 1))]
+    #[case::fewer_than_the_total_says(u64::from(PAGE_SIZE) + 1, Some(10 * u64::from(PAGE_SIZE)))]
+    #[case::no_total(u64::from(PAGE_SIZE) + 1, None)]
+    fn a_query_reads_every_item_across_its_pages(#[case] count: u64, #[case] total: Option<u64>) {
         let all: Vec<u64> = (0..count).collect();
         let pages: Vec<&[u64]> = all.chunks(PAGE_SIZE as usize).collect();
 
         let read = collect_pages(|page| {
-            let items = pages.get(page as usize).copied().unwrap_or_default();
-            Ok((items.to_vec(), total))
+            let items = pages.get(page.page as usize).copied().unwrap_or_default();
+            let items = items.to_vec();
+            Ok(PageResponse { items, total })
         });
 
         assert_eq!(read.unwrap(), all);

@@ -15,6 +15,7 @@ pub struct Station {
 }
 
 pub struct StationInner {
+    pub url: Url,
     pub client: StationClient,
     pub transfer_client: ReqwestTransferClient,
 }
@@ -24,10 +25,16 @@ impl Station {
     pub fn connect(url: Url) -> Self {
         Self {
             inner: Arc::new(StationInner {
-                client: StationClient::from_url(url),
+                client: StationClient::from_url(url.clone()),
+                url,
                 transfer_client: ReqwestTransferClient::new(),
             }),
         }
+    }
+
+    /// The base URL of this Station.
+    pub fn url(&self) -> &Url {
+        &self.inner.url
     }
 
     /// Returns experiments scoped to this Station without performing I/O.

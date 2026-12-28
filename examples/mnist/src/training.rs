@@ -32,7 +32,7 @@ use burn::{
     },
 };
 use tracel::experiment::{
-    ArtifactKind, ExperimentId, ExperimentRun, integration::training::ExperimentTrainingExt,
+    ArtifactKind, ExperimentId, ExperimentRun, integration::burn::ExperimentTrainingExt,
 };
 static ARTIFACT_DIR: &str = "/tmp/burn-example-mnist";
 

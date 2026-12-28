@@ -20,7 +20,7 @@ fn toy_training(config: TrainingConfig) -> Result<(), BoxError> {
 }
 
 fn main() -> anyhow::Result<()> {
-    let Target::Station { url } = Target::from_env()? else {
+    let Target::Station { station } = Target::from_env()? else {
         anyhow::bail!("set TRACEL_TARGET=station to serve jobs to a Tracel Station");
     };
 
@@ -31,7 +31,7 @@ fn main() -> anyhow::Result<()> {
             .with_default(TrainingConfig::default())
             .with_schema(),
     );
-    StationRunner::new(url.as_str())
+    StationRunner::new(station.url().as_str())
         .name("basics-runner")
         .run(jobs)?;
 

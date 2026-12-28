@@ -1,10 +1,10 @@
 //! Optional adapters built on top of the core experiment primitives.
 //!
-//! Use `training` (behind the `burn` feature) for Burn `train` integration points such as metric
-//! logging, checkpoint recording, and cancellation-aware learner interruption.
+//! Use `burn` (behind the `burn` feature) to log the metrics of a Burn training, record its
+//! checkpoints and stop it when its experiment is cancelled.
 //!
 //! Use [`tracing`] to route `tracing` events into the current experiment.
 
-pub mod tracing;
 #[cfg(feature = "burn")]
-pub mod training;
+pub mod burn;
+pub mod tracing;
