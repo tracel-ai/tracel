@@ -3,7 +3,7 @@ use tracel_artifact::bundle::FsBundle;
 use crate::ExperimentId;
 
 #[derive(Debug, thiserror::Error)]
-#[error("{message}")]
+#[error("{message}{}", .source.as_ref().map(|cause| format!(": {cause}")).unwrap_or_default())]
 pub struct ExperimentReaderError {
     pub message: String,
     #[source]

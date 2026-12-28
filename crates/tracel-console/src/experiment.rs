@@ -24,7 +24,7 @@ use tracel_experiment::{
     ArtifactKind, CancelToken, ExperimentId, ExperimentProvider, ExperimentRun,
     ExperimentRunControl,
 };
-use tracel_experiment_remote::{ArtifactUploadError, ArtifactUploader, RemoteExperimentSession};
+use tracel_experiment_remote::{ArtifactUploader, RemoteExperimentSession};
 
 use crate::console::ProjectScope;
 use crate::wire::console_timestamp;
@@ -322,14 +322,9 @@ impl ArtifactUploader for ConsoleArtifactUploader {
         name: &str,
         kind: ArtifactKind,
         bundle: &FsBundle,
-    ) -> Result<(), ArtifactUploadError> {
-        self.client
-            .upload(name, kind, bundle)
-            .map(|_| ())
-            .map_err(|e| ArtifactUploadError {
-                message: format!("Failed to upload artifact '{name}'"),
-                source: Some(Box::new(e)),
-            })
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        self.client.upload(name, kind, bundle)?;
+        Ok(())
     }
 }
 

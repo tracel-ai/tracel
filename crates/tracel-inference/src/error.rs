@@ -1,6 +1,6 @@
 /// Error returned while setting up or running an inference job.
 #[derive(Debug, thiserror::Error)]
-#[error("{message}")]
+#[error("{message}{}", .source.as_ref().map(|cause| format!(": {cause}")).unwrap_or_default())]
 pub struct InferenceError {
     /// Human-readable description of what went wrong.
     pub message: String,

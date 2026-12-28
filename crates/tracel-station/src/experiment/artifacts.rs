@@ -6,7 +6,7 @@ use tracel_experiment::{
     reader::{ArtifactRef, ExperimentArtifactReader, ExperimentReaderError, LoadedArtifact},
 };
 
-use tracel_experiment_remote::{ArtifactUploadError, ArtifactUploader};
+use tracel_experiment_remote::ArtifactUploader;
 
 use super::{ExperimentArtifactClient, ExperimentPath};
 
@@ -71,13 +71,8 @@ impl ArtifactUploader for StationArtifactUploader {
         name: &str,
         kind: ArtifactKind,
         bundle: &FsBundle,
-    ) -> Result<(), ArtifactUploadError> {
-        self.client
-            .upload(name, kind, bundle)
-            .map(|_| ())
-            .map_err(|e| ArtifactUploadError {
-                message: format!("Failed to upload artifact '{}'", name),
-                source: Some(Box::new(e)),
-            })
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        self.client.upload(name, kind, bundle)?;
+        Ok(())
     }
 }
