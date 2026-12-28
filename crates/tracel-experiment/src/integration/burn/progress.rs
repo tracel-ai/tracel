@@ -1,6 +1,27 @@
+use burn::data::dataloader::Progress;
 use burn::train::logger::{EvaluationProgressLogger, TrainingProgressLogger};
 
-use crate::{ActivityGuard, ExperimentRunHandle};
+use crate::{ActivityBuilder, ActivityGuard, ExperimentRunHandle};
+
+/// What Burn counts in a [`Progress`] that names no unit.
+const DEFAULT_UNIT: &str = "items";
+
+/// Starts an activity metered against its total, or without a meter when Burn knows no total.
+fn start_metered(activity: ActivityBuilder, progress: &Progress) -> ActivityGuard {
+    let unit = progress.unit.as_deref().unwrap_or(DEFAULT_UNIT);
+    match progress.total {
+        Some(total) => activity.meter(total as u64, unit).start(),
+        None => activity.start(),
+    }
+}
+
+/// Burn ends a split or a test whether its loader ran dry or died under it: only a count short of
+/// the total tells the second.
+fn ran_dry(progress: &Progress) -> bool {
+    progress
+        .total
+        .is_none_or(|total| progress.items_processed >= total)
+}
 
 /// Experiment-backed implementation of Burn's [`TrainingProgressLogger`] trait.
 ///
@@ -14,8 +35,6 @@ pub struct ExperimentTrainingProgressLogger {
     split_guard: Option<ActivityGuard>,
     completed_epochs: usize,
     total_epochs: Option<usize>,
-    split_seen: usize,
-    split_total: usize,
 }
 
 impl ExperimentTrainingProgressLogger {
@@ -29,8 +48,6 @@ impl ExperimentTrainingProgressLogger {
             split_guard: None,
             completed_epochs: 0,
             total_epochs: None,
-            split_seen: 0,
-            split_total: 0,
         }
     }
 
@@ -83,7 +100,7 @@ impl TrainingProgressLogger for ExperimentTrainingProgressLogger {
         );
     }
 
-    fn start_split(&mut self, name: &str, total_items: usize) {
+    fn start_split(&mut self, name: &str, progress: &Progress) {
         self.ensure_epoch_scope();
 
         let builder = if let Some(epoch_guard) = &self.epoch_guard {
@@ -93,23 +110,18 @@ impl TrainingProgressLogger for ExperimentTrainingProgressLogger {
         } else {
             self.experiment.activity(name)
         };
-        self.split_seen = 0;
-        self.split_total = total_items;
-        self.split_guard = Some(builder.meter(total_items as u64, "steps").start());
+        self.split_guard = Some(start_metered(builder, progress));
     }
 
-    fn update_split(&mut self, items_processed: usize) {
-        self.split_seen = items_processed;
+    fn update_split(&mut self, progress: &Progress) {
         if let Some(guard) = &self.split_guard {
-            guard.set(items_processed as u64);
+            guard.set(progress.items_processed as u64);
         }
     }
 
-    fn end_split(&mut self) {
+    fn end_split(&mut self, progress: &Progress) {
         if let Some(guard) = self.split_guard.take() {
-            // Burn ends a split whether its loader ran dry or died under it;
-            // only the meter says which.
-            match self.split_seen >= self.split_total {
+            match ran_dry(progress) {
                 true => guard.finish(),
                 false => guard.abandon(),
             }
@@ -157,8 +169,6 @@ pub struct ExperimentEvaluationProgressLogger {
     test_guard: Option<ActivityGuard>,
     tests_total: usize,
     tests_done: usize,
-    test_seen: usize,
-    test_total: usize,
 }
 
 impl ExperimentEvaluationProgressLogger {
@@ -171,8 +181,6 @@ impl ExperimentEvaluationProgressLogger {
             test_guard: None,
             tests_total: 0,
             tests_done: 0,
-            test_seen: 0,
-            test_total: 0,
         }
     }
 
@@ -195,27 +203,24 @@ impl EvaluationProgressLogger for ExperimentEvaluationProgressLogger {
         );
     }
 
-    fn start_test(&mut self, name: &str, total_items: usize) {
+    fn start_test(&mut self, name: &str, progress: &Progress) {
         let builder = if let Some(guard) = &self.eval_guard {
             guard.activity(name)
         } else {
             self.experiment.activity(name)
         };
-        self.test_seen = 0;
-        self.test_total = total_items;
-        self.test_guard = Some(builder.meter(total_items as u64, "steps").start());
+        self.test_guard = Some(start_metered(builder, progress));
     }
 
-    fn update_test_progress(&mut self, items_processed: usize) {
-        self.test_seen = items_processed;
+    fn update_test_progress(&mut self, progress: &Progress) {
         if let Some(guard) = &self.test_guard {
-            guard.set(items_processed as u64);
+            guard.set(progress.items_processed as u64);
         }
     }
 
-    fn end_test(&mut self) {
+    fn end_test(&mut self, progress: &Progress) {
         if let Some(guard) = self.test_guard.take() {
-            match self.test_seen >= self.test_total {
+            match ran_dry(progress) {
                 true => {
                     self.tests_done += 1;
                     if let Some(eval) = &self.eval_guard {
@@ -257,6 +262,10 @@ mod tests {
     const TESTS: usize = 2;
     const ITEMS: usize = 10;
     const RESUMED_AT: usize = 3;
+
+    fn items(processed: usize, total: Option<usize>) -> Progress {
+        Progress::new(processed, total, None)
+    }
 
     fn started(session: &MockSession, name: &str) -> ActivitySpec {
         session
@@ -309,7 +318,7 @@ mod tests {
         let mut logger = fold.training_progress_logger().with_name(TRAINING);
 
         logger.start(EPOCHS, 1, None, None);
-        logger.start_split("train", ITEMS);
+        logger.start_split("train", &items(0, Some(ITEMS)));
 
         let training = started(&mock_run.session, TRAINING);
         let epoch = epoch_of(&mock_run.session, "train");
@@ -324,7 +333,7 @@ mod tests {
         let mut logger = mock_run.run.training_progress_logger().with_name(TRAINING);
 
         logger.start(EPOCHS, 1, None, None);
-        logger.start_split("train", ITEMS);
+        logger.start_split("train", &items(0, Some(ITEMS)));
 
         assert_eq!(
             (
@@ -340,7 +349,7 @@ mod tests {
         let mut logger = mock_run.run.training_progress_logger().with_name(TRAINING);
 
         logger.start(EPOCHS, RESUMED_AT, None, None);
-        logger.start_split("train", ITEMS);
+        logger.start_split("train", &items(0, Some(ITEMS)));
 
         assert_eq!(
             epoch_of(&mock_run.session, "train").attributes.get("epoch"),
@@ -349,19 +358,19 @@ mod tests {
     }
 
     #[rstest]
-    #[case::through_its_items(ITEMS, ActivityStatus::Success)]
-    #[case::short_of_its_items(ITEMS - 1, ActivityStatus::Abandoned)]
-    fn a_split_ends_by_how_far_its_meter_got(
+    #[case::through_its_items(items(ITEMS, Some(ITEMS)), ActivityStatus::Success)]
+    #[case::short_of_its_items(items(ITEMS - 1, Some(ITEMS)), ActivityStatus::Abandoned)]
+    #[case::of_unknown_length(items(ITEMS, None), ActivityStatus::Success)]
+    fn a_split_ends_by_how_far_its_items_got(
         mock_run: MockRun,
-        #[case] processed: usize,
+        #[case] last: Progress,
         #[case] status: ActivityStatus,
     ) {
         let mut logger = mock_run.run.training_progress_logger().with_name(TRAINING);
         logger.start(EPOCHS, 1, None, None);
-        logger.start_split("train", ITEMS);
+        logger.start_split("train", &items(0, Some(ITEMS)));
 
-        logger.update_split(processed);
-        logger.end_split();
+        logger.end_split(&last);
 
         assert_eq!(ending(&mock_run.session, "train"), Some(status));
     }
@@ -389,7 +398,7 @@ mod tests {
         let mut logger = fold.evaluation_progress_logger().with_name(EVALUATION);
 
         logger.start_global_progress(TESTS);
-        logger.start_test("test", ITEMS);
+        logger.start_test("test", &items(0, Some(ITEMS)));
 
         let evaluation = started(&mock_run.session, EVALUATION);
         let test = started(&mock_run.session, "test");
@@ -407,7 +416,7 @@ mod tests {
             .with_name(EVALUATION);
 
         logger.start_global_progress(TESTS);
-        logger.start_test("test", ITEMS);
+        logger.start_test("test", &items(0, Some(ITEMS)));
 
         assert_eq!(
             (

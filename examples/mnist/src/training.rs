@@ -173,8 +173,11 @@ fn train(
         .linear(LinearLrSchedulerConfig::new(1e-2, 1e-6, 10000));
 
     let mut training = SupervisedTraining::new(ARTIFACT_DIR, dataloader_train, dataloader_valid)
-        .metrics((AccuracyMetric::new(), LossMetric::new()))
-        .metric_train_numeric(LearningRateMetric::new())
+        .metrics((
+            AccuracyMetric::new(),
+            LossMetric::new(),
+            LearningRateMetric::new(),
+        ))
         .early_stopping(MetricEarlyStoppingStrategy::new(
             &LossMetric::new(),
             Aggregate::Mean,
