@@ -7302,8 +7302,9 @@ dependencies = [
 
 [[package]]
 name = "tracel-client"
-version = "0.28.0"
-source = "git+https://github.com/tracel-ai/tracel-client?rev=ae79277b3da63a6b1b83a8294a8d2f8e39106146#ae79277b3da63a6b1b83a8294a8d2f8e39106146"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "25635fdbcae7244e1f325fc317b69ecaa3d3fa7d431b77e20be58623b78b8662"
 dependencies = [
  "directories",
  "flate2",
