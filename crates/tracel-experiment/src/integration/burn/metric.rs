@@ -15,9 +15,9 @@ const EPOCH: &str = "epoch";
 /// neither are those of a test: Burn's evaluator takes no metric logger.
 ///
 /// The step of a value is how many batches the model had trained on, and the metric `epoch` is an
-/// axis. The label `split` is `train` or `valid`, and the values of a whole epoch of training also
-/// have the label `aggregate`, set to `epoch`. A training loop that logs under the same names is
-/// charted and compared like a Burn one.
+/// axis. The label `split` is `train` or `valid`, and the values of a whole epoch also have the
+/// label `aggregate`, set to `epoch`. A training loop that logs under the same names is charted and
+/// compared like a Burn one.
 ///
 /// Prefer [`crate::integration::burn::ExperimentTrainingExt::metric_logger`] when you already
 /// have an [`ExperimentRun`][crate::ExperimentRun] in scope.
@@ -92,11 +92,9 @@ impl MetricLogger for ExperimentMetricLogger {
                     .iter()
                     .map(|(name, value)| ((name.clone(), epoch, split.clone()), *value)),
             );
-            let labelled = match is_training {
-                true => labelled.with_metric_label("aggregate", EPOCH),
-                false => labelled,
-            };
-            labelled.log_metrics(self.step, whole);
+            labelled
+                .with_metric_label("aggregate", EPOCH)
+                .log_metrics(self.step, whole);
         }
     }
 
@@ -345,7 +343,7 @@ mod tests {
     #[case::an_epoch_of_validation(
         store::Split::Valid,
         NumericEntry::Final(0.4),
-        labels([("split", "valid")])
+        labels([("split", "valid"), ("aggregate", "epoch")])
     )]
     fn a_value_says_what_it_was_computed_on(
         mut training: BurnTraining,
