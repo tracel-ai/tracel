@@ -173,10 +173,10 @@ impl Console {
 
     /// Returns the current user, or `None` when the console no longer accepts the credential.
     pub fn me(&self) -> Result<Option<User>, ConsoleError> {
-        match self.inner.current_user() {
+        match self.inner.current_user().map_err(ConsoleError::from) {
             Ok(user) => Ok(Some(User::from(user))),
-            Err(ClientError::Unauthenticated) => Ok(None),
-            Err(error) => Err(error.into()),
+            Err(ConsoleError::SessionExpired) => Ok(None),
+            Err(error) => Err(error),
         }
     }
 
@@ -380,6 +380,14 @@ impl fmt::Debug for ProjectHandle {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::time::SystemTime;
+
+    use tracel_client::console::{
+        AccessToken, AppSession, RefreshToken, SessionStore, StoredAppSession,
+        auth::DeviceAuthClient,
+    };
+
     use super::*;
 
     fn assert_send_sync<T: Send + Sync>() {}
@@ -388,5 +396,60 @@ mod tests {
     fn handles_can_be_shared_across_threads() {
         assert_send_sync::<Console>();
         assert_send_sync::<ProjectHandle>();
+    }
+
+    fn console_with_session_store(store: FileSessionStore) -> Console {
+        let env = Env::Production;
+        let device_auth = DeviceAuthClient::new(env.clone(), "tracel-cli");
+        Console::connect(
+            env,
+            TracelCredentials::app_session(AppSession::new(Arc::new(store), device_auth)),
+        )
+    }
+
+    #[test]
+    fn me_returns_none_when_app_session_has_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSessionStore::new(dir.path().join("session.json"));
+        store
+            .save(&StoredAppSession {
+                access_token: AccessToken::new("tcl_at_expired"),
+                access_token_expires_at: SystemTime::UNIX_EPOCH,
+                refresh_token: RefreshToken::new("tcl_rt_expired"),
+                refresh_token_expires_at: SystemTime::UNIX_EPOCH,
+            })
+            .unwrap();
+
+        let console = console_with_session_store(store);
+        let result = console.me();
+
+        assert!(
+            matches!(result, Ok(None)),
+            "expected Ok(None), got {result:?}"
+        );
+    }
+
+    #[test]
+    fn me_returns_none_when_app_session_was_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSessionStore::new(dir.path().join("session.json"));
+        let console = console_with_session_store(store);
+        let result = console.me();
+
+        assert!(
+            matches!(result, Ok(None)),
+            "expected Ok(None), got {result:?}"
+        );
+    }
+
+    #[test]
+    fn me_propagates_session_store_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        std::fs::create_dir(&path).unwrap();
+        let store = FileSessionStore::new(path);
+        let console = console_with_session_store(store);
+
+        assert!(matches!(console.me(), Err(ConsoleError::SessionStore(_))));
     }
 }
